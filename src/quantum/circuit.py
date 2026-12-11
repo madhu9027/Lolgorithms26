@@ -396,6 +396,13 @@ def estimate_circuit_depth(
         num_qubits=num_qubits,
         num_layers=num_layers,
     )
+    # Depth counting convention (ASAP parallel gate-level scheduling):
+    # 1. Every gate in the native circuit (1-qubit RY/RZ and 2-qubit CNOT) adds
+    #    1 time step on the wire(s) it touches (measurement <Z> is excluded, matching
+    #    PennyLane's qml.specs(...).resources.depth).
+    # 2. Gates on disjoint wires execute in parallel during the same time step.
+    # 3. No cross-layer barrier is inserted, so a qubit whose Layer 1 CNOTs finish
+    #    early can begin Layer 2 rotations while other qubits finish Layer 1 CNOTs.
     wire_depth = [0] * num_qubits
     for gate in gates:
         wires = gate["wires"]
