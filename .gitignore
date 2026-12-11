@@ -1,0 +1,5 @@
+﻿data/*.csv
+artifacts/models/
+__pycache__/
+.venv/
+venv/
