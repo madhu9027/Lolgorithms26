@@ -1,7 +1,14 @@
 """Uncertainty computation for Q-Triage routing."""
 
+import math
+
 
 def compute_uncertainty(prob: float) -> float:
-    """Compute margin-based uncertainty in [0.0, 1.0] for a predicted fraud probability."""
-    clamped_prob = min(1.0, max(0.0, float(prob)))
-    return float(1.0 - abs(clamped_prob - 0.5) * 2.0)
+    """Return 1 - 2 * abs(prob - 0.5) for prob in [0.0, 1.0].
+
+    Raises ValueError if prob is NaN or outside [0.0, 1.0].
+    """
+    p = float(prob)
+    if math.isnan(p) or not (0.0 <= p <= 1.0):
+        raise ValueError(f"prob must be in [0.0, 1.0] and not NaN, got {prob!r}")
+    return float(1.0 - 2.0 * abs(p - 0.5))
