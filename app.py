@@ -4,7 +4,7 @@ import streamlit as st
 from src.ui_helpers import stub_banner
 
 st.set_page_config(
-    page_title="Q-Triage | Editorial Fraud Triage",
+    page_title="Paradox | Editorial Fraud Triage",
     page_icon="🛡️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -382,7 +382,7 @@ def overview_page():
                 <span class="nb-sticker nb-yellow nb-tilt-right">Classical Quantum Simulation</span>
                 <span class="nb-sticker nb-teal">XGBoost Gate</span>
             </div>
-            <div class="nb-hero-title">🛡️ Q-Triage: Credit Card Fraud Detection</div>
+            <div class="nb-hero-title">🛡️ PARADOX: Credit Card Fraud Detection</div>
             <p class="nb-hero-sub">
                 Editorial pipeline overview: <b>XGBoost</b> scores every transaction first and routes only
                 the most uncertain borderline cases to a <b>quantum simulation</b>
@@ -452,50 +452,6 @@ def overview_page():
         unsafe_allow_html=True,
     )
 
-    st.markdown("### Pipeline Architecture Stages")
-    st.markdown(
-        """
-        <div class="nb-arch-grid">
-            <div class="nb-stage-card nb-stage-1">
-                <div>
-                    <div class="nb-stage-num">01</div>
-                    <div class="nb-stage-title">Ingest</div>
-                </div>
-                <div class="nb-stage-desc">Validate transaction inputs and isolate non-mutating copies before scoring.</div>
-            </div>
-            <div class="nb-stage-card nb-stage-2">
-                <div>
-                    <div class="nb-stage-num">02</div>
-                    <div class="nb-stage-title">XGBoost Gate</div>
-                </div>
-                <div class="nb-stage-desc">Score every row fast with calibrated XGBoost and log-odds SHAP attributions.</div>
-            </div>
-            <div class="nb-stage-card nb-stage-3">
-                <div>
-                    <div class="nb-stage-num">03</div>
-                    <div class="nb-stage-title">Uncertainty Bottleneck</div>
-                </div>
-                <div class="nb-stage-desc">Filter confident cases early; route only ambiguous borderline rows onward.</div>
-            </div>
-            <div class="nb-stage-card nb-stage-4">
-                <div>
-                    <div class="nb-stage-num">04</div>
-                    <div class="nb-stage-title">Quantum Simulation Core</div>
-                </div>
-                <div class="nb-stage-desc">Classical quantum simulation (not real hardware) with automatic XGBoost fallback.</div>
-            </div>
-            <div class="nb-stage-card nb-stage-5">
-                <div>
-                    <div class="nb-stage-num">05</div>
-                    <div class="nb-stage-title">Evaluate</div>
-                </div>
-                <div class="nb-stage-desc">Audit disagreement, threshold trade-offs, and fraud capture without fake metrics.</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     st.caption(
         "Disclaimers: Quantum outputs come from a classical quantum simulation (not real quantum hardware). "
         "SHAP explanations cover XGBoost log-odds (margin) only and are not proof of real-world causation."
@@ -549,8 +505,7 @@ with st.sidebar:
     st.markdown(
         """
         <div class="nb-sidebar-brand">
-            <div class="nb-sidebar-title">🛡️ Q-Triage</div>
-            <div class="nb-sidebar-sub">Team Dexters • CODERED'26</div>
+            <div class="nb-sidebar-title">🛡️ Paradox</div>
         </div>
         """,
         unsafe_allow_html=True,
