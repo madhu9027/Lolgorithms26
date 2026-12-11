@@ -17,3 +17,14 @@ class PredictionResult:
     quantum_status: str = "not_evaluated"
     is_stub: bool = False
     explanation: Optional[str] = None
+    routing_reason: str = ""
+    hqnn_raw_output: Optional[float] = None
+    hqnn_probability: Optional[float] = None
+    disagreement_score: Optional[float] = None
+    disagreement_flagged: Optional[bool] = None
+    review_recommendation: str = ""
+    model_version: str = ""
+    classical_time_s: float = 0.0
+    quantum_time_s: float = 0.0
+    total_time_s: float = 0.0
+    error_message: Optional[str] = None
