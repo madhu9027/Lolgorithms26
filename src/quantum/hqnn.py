@@ -20,6 +20,7 @@ hardware.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ import numpy as np
 import pennylane as qml
 import torch
 import torch.nn as nn
+from sklearn.linear_model import LogisticRegression
 from torch.utils.data import DataLoader, TensorDataset
 
 from src.quantum.circuit import (
@@ -47,6 +49,8 @@ from src.quantum.circuit import (
 DEFAULT_ARTIFACTS_DIR: Path = Path("artifacts/models")
 DEFAULT_EPOCHS: int = 2
 DEFAULT_BATCH_SIZE: int = 12
+DEFAULT_FULL_EPOCHS: int = 10
+DEFAULT_FULL_BATCH_SIZE: int = 32
 DEFAULT_LEARNING_RATE: float = 0.05
 DEFAULT_POS_WEIGHT: float = 2.0
 DEFAULT_SEED: int = 42
@@ -102,6 +106,8 @@ class HybridQuantumNN(nn.Module):
         )
         # Small classical head combining the 6 Pauli-Z expectation values into 1 logit.
         self.output_layer = nn.Linear(num_qubits, 1)
+        # Remains None until validation-only Platt scaling is fitted (Step 9).
+        self.calibrator: HQNNPlattCalibrator | None = None
 
     def forward(self, x6: torch.Tensor) -> torch.Tensor:
         """Compute raw uncalibrated fraud scores (logits) for 6-feature inputs."""
@@ -287,15 +293,18 @@ def hqnn_predict(
         raw_output = [float(val) for val in raw_tensor.tolist()]
         raw_array = np.asarray(raw_output, dtype=float)
 
+    calibrator_to_use = calibrator if calibrator is not None else getattr(model, "calibrator", None)
     probability: float | list[float] | None = None
     is_probability = False
     probability_status = "Uncalibrated raw score only (not a probability)"
 
-    if calibrator is not None:
-        probs = calibrator.predict_proba(raw_array.reshape(-1, 1))[:, 1]
+    if calibrator_to_use is not None and getattr(calibrator_to_use, "is_fitted", True):
+        probs = calibrator_to_use.predict_proba(raw_array.reshape(-1, 1))[:, 1]
         probability = float(probs[0]) if is_single else [float(p) for p in probs]
         is_probability = True
-        probability_status = "Calibrated fraud probability"
+        probability_status = "Calibrated fraud probability (Platt scaling, validation-fitted)"
+    elif calibrator_to_use is not None:
+        probability_status = "Uncalibrated raw score only (calibrator not yet fitted)"
 
     return {
         "raw_score": raw_output,
@@ -390,64 +399,326 @@ def load_hqnn_weights(
     return model, info
 
 
+class HQNNPlattCalibrator:
+    """Platt-scaling probability calibrator (logistic regression on validation raw scores).
+
+    Maps an uncalibrated HQNN raw score ``z`` to ``P(y=1 | z) = sigmoid(coef * z + intercept)``.
+    Must be fitted strictly on validation data, never on training or final test data.
+    """
+
+    def __init__(self) -> None:
+        self._lr = LogisticRegression(solver="lbfgs", max_iter=1000)
+        self.is_fitted: bool = False
+        self.coef: float | None = None
+        self.intercept: float | None = None
+        self.n_val_samples: int = 0
+        self.n_val_fraud: int = 0
+        self.n_val_legit: int = 0
+
+    def fit(
+        self,
+        raw_scores: np.ndarray | Sequence[float],
+        y_val: np.ndarray | Sequence[int],
+    ) -> HQNNPlattCalibrator:
+        """Fit Platt scaling parameters from validation-set raw scores and labels."""
+        scores_arr = np.asarray(raw_scores, dtype=float).reshape(-1, 1)
+        y_arr = np.asarray(y_val, dtype=int).reshape(-1)
+        if scores_arr.shape[0] != y_arr.shape[0]:
+            raise ValueError(
+                f"raw_scores ({scores_arr.shape[0]}) and y_val ({y_arr.shape[0]}) "
+                "must have the same length."
+            )
+        if scores_arr.shape[0] == 0:
+            raise ValueError("Cannot fit Platt calibrator on an empty validation set.")
+        if not np.all((y_arr == 0) | (y_arr == 1)):
+            raise ValueError("y_val must contain binary labels (0 and 1 only).")
+        if np.unique(y_arr).size < 2:
+            raise ValueError(
+                "Validation set must contain both legitimate (0) and fraud (1) "
+                "examples to fit Platt scaling."
+            )
+
+        self._lr.fit(scores_arr, y_arr)
+        self.coef = float(self._lr.coef_[0, 0])
+        self.intercept = float(self._lr.intercept_[0])
+        self.n_val_samples = int(y_arr.shape[0])
+        self.n_val_fraud = int((y_arr == 1).sum())
+        self.n_val_legit = self.n_val_samples - self.n_val_fraud
+        self.is_fitted = True
+        return self
+
+    def predict_proba(self, raw_scores: np.ndarray | Sequence[float]) -> np.ndarray:
+        """Return ``[P(y=0), P(y=1)]`` probabilities from fitted Platt scaling."""
+        if not self.is_fitted or self.coef is None or self.intercept is None:
+            raise RuntimeError(
+                "HQNNPlattCalibrator is not fitted yet. Fit it on validation data "
+                "with fit_hqnn_calibrator(...) before requesting probabilities."
+            )
+        z = np.asarray(raw_scores, dtype=float).reshape(-1)
+        logits = self.coef * z + self.intercept
+        # Numerically stable logistic sigmoid
+        p1 = np.where(
+            logits >= 0,
+            1.0 / (1.0 + np.exp(-logits)),
+            np.exp(logits) / (1.0 + np.exp(logits)),
+        )
+        p1 = np.clip(p1, 0.0, 1.0)
+        return np.column_stack([1.0 - p1, p1])
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize fitted Platt parameters to a JSON-safe dictionary."""
+        if not self.is_fitted:
+            raise RuntimeError("Cannot serialize an unfitted HQNNPlattCalibrator.")
+        return {
+            "method": "platt_scaling",
+            "fitted_on_validation_only": True,
+            "is_fitted": True,
+            "coef": self.coef,
+            "intercept": self.intercept,
+            "n_val_samples": self.n_val_samples,
+            "n_val_fraud": self.n_val_fraud,
+            "n_val_legit": self.n_val_legit,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> HQNNPlattCalibrator:
+        """Reconstruct a fitted ``HQNNPlattCalibrator`` from serialized parameters."""
+        if not payload.get("is_fitted"):
+            raise ValueError("Serialized calibrator payload is not marked as fitted.")
+        obj = cls()
+        obj.coef = float(payload["coef"])
+        obj.intercept = float(payload["intercept"])
+        obj.n_val_samples = int(payload.get("n_val_samples", 0))
+        obj.n_val_fraud = int(payload.get("n_val_fraud", 0))
+        obj.n_val_legit = int(payload.get("n_val_legit", 0))
+        obj.is_fitted = True
+        return obj
+
+
+def fit_hqnn_calibrator(
+    model: HybridQuantumNN,
+    X_val: torch.Tensor | np.ndarray,
+    y_val: torch.Tensor | np.ndarray,
+) -> HQNNPlattCalibrator:
+    """Fit Platt scaling for ``model`` strictly on validation data ``(X_val, y_val)``.
+
+    Also attaches the fitted calibrator to ``model.calibrator``.
+    """
+    x_val_t, y_val_t = _prepare_training_tensors(X_val, y_val, num_qubits=model.num_qubits)
+    model.eval()
+    with torch.no_grad():
+        val_raw_scores = model(x_val_t).cpu().numpy()
+
+    calibrator = HQNNPlattCalibrator().fit(val_raw_scores, y_val_t.cpu().numpy())
+    model.calibrator = calibrator
+    return calibrator
+
+
+def save_hqnn_calibrator(
+    calibrator: HQNNPlattCalibrator,
+    entanglement: str,
+    filepath: str | Path | None = None,
+    artifacts_dir: str | Path = DEFAULT_ARTIFACTS_DIR,
+) -> Path:
+    """Save fitted Platt-scaling calibration parameters as JSON in ``artifacts/models/``."""
+    if entanglement not in VALID_ENTANGLEMENT_CONFIGS:
+        raise ValueError(
+            f"Unsupported entanglement '{entanglement}'. "
+            f"Expected one of {VALID_ENTANGLEMENT_CONFIGS}."
+        )
+    target_path = (
+        Path(filepath)
+        if filepath is not None
+        else Path(artifacts_dir) / f"hqnn_{entanglement}_calibrator.json"
+    )
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = calibrator.to_dict()
+    payload["entanglement"] = entanglement
+    target_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return target_path
+
+
+def load_hqnn_calibrator(filepath: str | Path) -> HQNNPlattCalibrator:
+    """Load a saved ``HQNNPlattCalibrator`` JSON file."""
+    source_path = Path(filepath)
+    if not source_path.exists():
+        raise FileNotFoundError(f"HQNN calibrator file not found at '{source_path}'.")
+    payload = json.loads(source_path.read_text(encoding="utf-8"))
+    return HQNNPlattCalibrator.from_dict(payload)
+
+
+def save_correlation_cnot_list(
+    cnot_pairs: Sequence[tuple[int, int]],
+    selected_features: Sequence[str] | None = None,
+    filepath: str | Path | None = None,
+    artifacts_dir: str | Path = DEFAULT_ARTIFACTS_DIR,
+    metadata: dict[str, Any] | None = None,
+) -> Path:
+    """Save the Stage-2 correlation-guided CNOT pairs to ``artifacts/models/``."""
+    target_path = (
+        Path(filepath)
+        if filepath is not None
+        else Path(artifacts_dir) / "correlation_cnot_pairs.json"
+    )
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "cnot_pairs": [[int(c), int(t)] for c, t in cnot_pairs],
+        "cnot_count_per_layer": len(cnot_pairs),
+        "total_cnot_count": len(cnot_pairs) * NUM_LAYERS,
+        "selected_features": list(selected_features) if selected_features is not None else None,
+        "metadata": metadata or {},
+    }
+    target_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return target_path
+
+
+def load_correlation_cnot_list(
+    filepath: str | Path | None = None,
+    artifacts_dir: str | Path = DEFAULT_ARTIFACTS_DIR,
+) -> dict[str, Any]:
+    """Load the saved correlation-guided CNOT pairs from ``artifacts/models/``."""
+    source_path = (
+        Path(filepath)
+        if filepath is not None
+        else Path(artifacts_dir) / "correlation_cnot_pairs.json"
+    )
+    if not source_path.exists():
+        raise FileNotFoundError(f"Correlation CNOT file not found at '{source_path}'.")
+    payload = json.loads(source_path.read_text(encoding="utf-8"))
+    payload["cnot_pairs"] = [tuple(pair) for pair in payload["cnot_pairs"]]
+    return payload
+
+
+def train_all_hqnn_variants(
+    X_train: torch.Tensor | np.ndarray,
+    y_train: torch.Tensor | np.ndarray,
+    correlation_pairs: Sequence[tuple[int, int]],
+    X_val: torch.Tensor | np.ndarray | None = None,
+    y_val: torch.Tensor | np.ndarray | None = None,
+    selected_features: Sequence[str] | None = None,
+    mode: str = "quick",
+    pos_weight: float | None = None,
+    lr: float = DEFAULT_LEARNING_RATE,
+    seed: int = DEFAULT_SEED,
+    artifacts_dir: str | Path = DEFAULT_ARTIFACTS_DIR,
+    save_artifacts: bool = True,
+    verbose: bool = True,
+) -> dict[str, Any]:
+    """Train all 3 HQNN entanglement variants on the same data and same seed.
+
+    Supports ``mode="quick"`` (2 epochs, batch size 12) and ``mode="full"``
+    (10 epochs, batch size 32). If validation data ``(X_val, y_val)`` is
+    provided, fits validation-only Platt scaling per variant. When
+    ``save_artifacts=True``, saves all 3 models, calibrators, and the
+    correlation-based CNOT list into ``artifacts_dir``.
+    """
+    if mode not in ("quick", "full"):
+        raise ValueError(f"Unsupported mode '{mode}'. Expected 'quick' or 'full'.")
+
+    epochs = DEFAULT_EPOCHS if mode == "quick" else DEFAULT_FULL_EPOCHS
+    batch_size = DEFAULT_BATCH_SIZE if mode == "quick" else DEFAULT_FULL_BATCH_SIZE
+    target_dir = Path(artifacts_dir)
+
+    variants: dict[str, Any] = {}
+    for entanglement in VALID_ENTANGLEMENT_CONFIGS:
+        pairs = correlation_pairs if entanglement == "correlation" else None
+        model, summary = train_hqnn(
+            X_train=X_train,
+            y_train=y_train,
+            entanglement=entanglement,
+            correlation_pairs=pairs,
+            pos_weight=pos_weight,
+            epochs=epochs,
+            batch_size=batch_size,
+            lr=lr,
+            seed=seed,
+            verbose=verbose,
+        )
+
+        calibrator: HQNNPlattCalibrator | None = None
+        if X_val is not None and y_val is not None:
+            calibrator = fit_hqnn_calibrator(model, X_val=X_val, y_val=y_val)
+
+        weights_path: Path | None = None
+        calibrator_path: Path | None = None
+        if save_artifacts:
+            weights_path = save_hqnn_weights(
+                model,
+                filepath=get_default_weights_path(entanglement, artifacts_dir=target_dir),
+                metadata={
+                    "mode": mode,
+                    "seed": seed,
+                    "selected_features": list(selected_features) if selected_features else None,
+                    "calibrated": calibrator is not None,
+                },
+            )
+            if calibrator is not None:
+                calibrator_path = save_hqnn_calibrator(
+                    calibrator,
+                    entanglement=entanglement,
+                    artifacts_dir=target_dir,
+                )
+
+        variants[entanglement] = {
+            "model": model,
+            "summary": summary,
+            "calibrator": calibrator,
+            "weights_path": str(weights_path) if weights_path else None,
+            "calibrator_path": str(calibrator_path) if calibrator_path else None,
+        }
+
+    cnot_list_path: Path | None = None
+    if save_artifacts:
+        cnot_list_path = save_correlation_cnot_list(
+            cnot_pairs=correlation_pairs,
+            selected_features=selected_features,
+            artifacts_dir=target_dir,
+            metadata={"mode": mode, "seed": seed},
+        )
+
+    return {
+        "mode": mode,
+        "seed": seed,
+        "variants": variants,
+        "correlation_cnot_path": str(cnot_list_path) if cnot_list_path else None,
+        "is_real_hardware": False,
+    }
+
+
 def _run_synthetic_dev_demo() -> None:
-    """Smoke-test all 3 entanglement modes on synthetic stand-in data (2 epochs)."""
+    """Smoke-test all 3 variants + validation-only Platt scaling on synthetic data."""
     import tempfile
 
-    x_syn, y_syn, meta = generate_synthetic_dev_dataset(n_samples=36, seed=42)
-    print(f"=== Q-Triage HQNN Smoke Test ({meta['label']}) ===")
+    x_syn, y_syn, meta = generate_synthetic_dev_dataset(n_samples=48, seed=42)
+    x_train, y_train = x_syn[:32], y_syn[:32]
+    x_val, y_val = x_syn[32:], y_syn[32:]
+    print(f"=== Q-Triage HQNN Quick-Mode Demo ({meta['label']}) ===")
     print(
-        f"Samples: {x_syn.shape[0]}, Features: {x_syn.shape[1]}, "
-        f"Synthetic fraud count: {int(y_syn.sum().item())}, "
-        f"Synthetic legit count: {int((y_syn == 0).sum().item())}\n"
+        f"Train samples: {x_train.shape[0]} (fraud={int(y_train.sum())}) | "
+        f"Val samples: {x_val.shape[0]} (fraud={int(y_val.sum())})\n"
     )
 
-    configs: list[tuple[str, tuple[tuple[int, int], ...] | None]] = [
-        ("none", None),
-        ("all_to_all", None),
-        ("correlation", SYNTHETIC_DEV_CORRELATION_PAIRS),
-    ]
-
     with tempfile.TemporaryDirectory() as tmpdir:
-        for entanglement, pairs in configs:
-            model, summary = train_hqnn(
-                X_train=x_syn,
-                y_train=y_syn,
-                entanglement=entanglement,
-                correlation_pairs=pairs,
-                pos_weight=2.0,
-                epochs=2,
-                batch_size=12,
-                lr=0.05,
-                seed=42,
-                verbose=True,
-            )
-            pred_single = hqnn_predict(x_syn[0], model)
-            pred_batch = hqnn_predict(x_syn[:3], model)
-
-            ckpt_path = Path(tmpdir) / f"hqnn_{entanglement}.pt"
-            save_hqnn_weights(
-                model,
-                filepath=ckpt_path,
-                metadata={"dataset_label": meta["label"]},
-            )
-            loaded_model, _ = load_hqnn_weights(ckpt_path)
-            pred_loaded = hqnn_predict(x_syn[0], loaded_model)
-            assert abs(pred_loaded["raw_score"] - pred_single["raw_score"]) < 1e-6
-
+        result = train_all_hqnn_variants(
+            X_train=x_train,
+            y_train=y_train,
+            X_val=x_val,
+            y_val=y_val,
+            correlation_pairs=SYNTHETIC_DEV_CORRELATION_PAIRS,
+            mode="quick",
+            seed=42,
+            artifacts_dir=tmpdir,
+            save_artifacts=True,
+            verbose=True,
+        )
+        for name, bundle in result["variants"].items():
+            pred = hqnn_predict(x_val[0], bundle["model"])
             print(
-                f"  Backend: {summary['simulation_backend']} | "
-                f"Total trainable params (24 quantum + 7 linear head): {summary['trainable_parameter_count']}"
+                f"  [{name}] raw_score={pred['raw_score']:.4f}, "
+                f"is_probability={pred['is_probability']}, "
+                f"prob={pred['probability']:.4f}"
             )
-            print(
-                f"  Single prediction -> raw_score={pred_single['raw_score']:.4f}, "
-                f"is_probability={pred_single['is_probability']}, "
-                f"status='{pred_single['probability_status']}'"
-            )
-            print(
-                f"  Batch(3) raw_scores={[round(v, 4) for v in pred_batch['raw_score']]} | "
-                f"Save/Load parity verified.\n"
-            )
+        print(f"  Saved correlation CNOT list: {result['correlation_cnot_path']}")
 
 
 if __name__ == "__main__":

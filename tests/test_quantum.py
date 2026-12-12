@@ -38,11 +38,17 @@ from src.quantum.correlation_graph import (
 )
 from src.quantum.feature_selection import select_top_features
 from src.quantum.hqnn import (
+    HQNNPlattCalibrator,
     HybridQuantumNN,
     create_cost_sensitive_loss,
+    fit_hqnn_calibrator,
     hqnn_predict,
+    load_correlation_cnot_list,
+    load_hqnn_calibrator,
     load_hqnn_weights,
+    save_hqnn_calibrator,
     save_hqnn_weights,
+    train_all_hqnn_variants,
     train_hqnn,
 )
 
@@ -287,3 +293,86 @@ def test_correlation_plot_saves_png(tmp_path) -> None:
     )
     assert out_png.exists()
     assert out_png.stat().st_size > 0
+
+
+# ---------------------------------------------------------------------------
+# Probability calibration & quick-mode 3-variant training tests
+# ---------------------------------------------------------------------------
+def test_platt_calibration_requires_fitted_validation_data(tmp_path) -> None:
+    x_syn, y_syn, _ = generate_synthetic_dev_dataset(n_samples=24, seed=42)
+    x_train, y_train = x_syn[:12], y_syn[:12]
+    x_val, y_val = x_syn[12:], y_syn[12:]
+
+    model, _ = train_hqnn(
+        X_train=x_train,
+        y_train=y_train,
+        entanglement="none",
+        epochs=1,
+        batch_size=6,
+        seed=42,
+        verbose=False,
+    )
+
+    # Before fitting calibration, output must be labelled a raw score (not probability)
+    unfitted = HQNNPlattCalibrator()
+    pred_uncalibrated = hqnn_predict(x_val[0], model, calibrator=unfitted)
+    assert pred_uncalibrated["is_probability"] is False
+    assert pred_uncalibrated["probability"] is None
+    assert "raw score" in pred_uncalibrated["probability_status"].lower()
+
+    # Single-class validation data must be rejected safely
+    with pytest.raises(ValueError, match="both legitimate"):
+        fit_hqnn_calibrator(model, x_val[:4], torch.zeros(4, dtype=torch.int64))
+
+    # Fit Platt scaling strictly on validation split
+    calibrator = fit_hqnn_calibrator(model, x_val, y_val)
+    assert calibrator.is_fitted is True
+    assert calibrator.n_val_samples == len(y_val)
+
+    pred_cal = hqnn_predict(x_val, model)
+    assert pred_cal["is_probability"] is True
+    assert isinstance(pred_cal["probability"], list)
+    assert len(pred_cal["probability"]) == len(x_val)
+    assert all(0.0 <= p <= 1.0 for p in pred_cal["probability"])
+
+    cal_path = save_hqnn_calibrator(calibrator, "none", filepath=tmp_path / "cal.json")
+    loaded_cal = load_hqnn_calibrator(cal_path)
+    pred_reloaded = hqnn_predict(x_val[0], model, calibrator=loaded_cal)
+    assert abs(pred_reloaded["probability"] - pred_cal["probability"][0]) < 1e-9
+
+
+def test_train_all_variants_quick_mode_same_data_and_seed(tmp_path) -> None:
+    x_syn, y_syn, _ = generate_synthetic_dev_dataset(n_samples=24, seed=42)
+    x_train, y_train = x_syn[:12], y_syn[:12]
+    x_val, y_val = x_syn[12:], y_syn[12:]
+    selected_features = ["V14", "V17", "V12", "V10", "V4", "V11"]
+
+    result = train_all_hqnn_variants(
+        X_train=x_train,
+        y_train=y_train,
+        X_val=x_val,
+        y_val=y_val,
+        correlation_pairs=SYNTHETIC_DEV_CORRELATION_PAIRS,
+        selected_features=selected_features,
+        mode="quick",
+        seed=42,
+        artifacts_dir=tmp_path,
+        save_artifacts=True,
+        verbose=False,
+    )
+
+    assert result["mode"] == "quick"
+    assert result["seed"] == 42
+    assert set(result["variants"].keys()) == {"none", "all_to_all", "correlation"}
+
+    for name, bundle in result["variants"].items():
+        assert (tmp_path / f"hqnn_{name}.pt").exists()
+        assert (tmp_path / f"hqnn_{name}_calibrator.json").exists()
+        assert bundle["calibrator"].is_fitted is True
+        pred = hqnn_predict(x_val[0], bundle["model"])
+        assert pred["is_probability"] is True
+        assert 0.0 <= pred["probability"] <= 1.0
+
+    cnot_payload = load_correlation_cnot_list(artifacts_dir=tmp_path)
+    assert cnot_payload["cnot_pairs"] == list(SYNTHETIC_DEV_CORRELATION_PAIRS)
+    assert cnot_payload["selected_features"] == selected_features
