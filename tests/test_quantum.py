@@ -1,0 +1,289 @@
+"""Unit tests for Q-Triage Stage 2 and Stage 3 quantum modules (``src/quantum/``).
+
+All tests use clearly labelled synthetic, development-only data and temporary
+directories so no real dataset or external repository files are touched.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pennylane as qml
+import pytest
+import torch
+import xgboost as xgb
+
+from src.quantum.circuit import (
+    NUM_LAYERS,
+    NUM_QUBITS,
+    SYNTHETIC_DEV_CORRELATION_PAIRS,
+    WEIGHTS_SHAPE,
+    build_quantum_circuit,
+    combine_pauli_z_expectations,
+    estimate_circuit_depth,
+    generate_synthetic_dev_dataset,
+    get_circuit_summary,
+    get_cnot_list,
+    get_cnot_pairs,
+    get_gate_list,
+    get_layer_count,
+    get_qubit_count,
+    get_trainable_parameter_count,
+)
+from src.quantum.correlation_graph import (
+    filter_fraud_training_rows,
+    fraud_correlation_matrix,
+    plot_correlation_graph,
+    select_cnot_pairs,
+)
+from src.quantum.feature_selection import select_top_features
+from src.quantum.hqnn import (
+    HybridQuantumNN,
+    create_cost_sensitive_loss,
+    hqnn_predict,
+    load_hqnn_weights,
+    save_hqnn_weights,
+    train_hqnn,
+)
+
+
+def _make_synthetic_xgb_df(n_samples: int = 80, seed: int = 123) -> tuple[pd.DataFrame, pd.Series]:
+    """Build a small fake V1–V28 + Time/Amount dataset (SYNTHETIC, DEVELOPMENT ONLY)."""
+    rng = np.random.default_rng(seed)
+    v_cols = [f"V{i}" for i in range(1, 29)]
+    df = pd.DataFrame(rng.normal(0.0, 1.0, size=(n_samples, len(v_cols))), columns=v_cols)
+    y = np.zeros(n_samples, dtype=int)
+    fraud_idx = np.arange(0, n_samples, 5)
+    y[fraud_idx] = 1
+    df.loc[fraud_idx, "V14"] -= 2.5
+    df.loc[fraud_idx, "V17"] = 0.9 * df.loc[fraud_idx, "V14"] + rng.normal(0, 0.2, len(fraud_idx))
+    df.loc[fraud_idx, "V12"] = -0.8 * df.loc[fraud_idx, "V14"] + rng.normal(0, 0.2, len(fraud_idx))
+    df["Time"] = rng.uniform(0, 500, size=n_samples)
+    df["Amount"] = rng.exponential(40.0, size=n_samples)
+    return df, pd.Series(y, name="Class")
+
+
+# ---------------------------------------------------------------------------
+# Circuit structure & entanglement config tests
+# ---------------------------------------------------------------------------
+def test_circuit_uses_six_qubits_and_two_reuploading_layers() -> None:
+    assert get_qubit_count() == 6
+    assert get_layer_count() == 2
+    assert get_trainable_parameter_count() == 24
+
+    qnode = build_quantum_circuit(
+        entanglement="correlation",
+        correlation_pairs=SYNTHETIC_DEV_CORRELATION_PAIRS,
+    )
+    assert len(qnode.device.wires) == 6
+
+    gates = get_gate_list(
+        entanglement="correlation",
+        correlation_pairs=SYNTHETIC_DEV_CORRELATION_PAIRS,
+    )
+    encoding_layers = sorted({g["layer"] for g in gates if g["role"] == "encoding"})
+    trainable_layers = sorted({g["layer"] for g in gates if g["role"] == "trainable"})
+    assert encoding_layers == [0, 1]
+    assert trainable_layers == [0, 1]
+    # 6 qubits * 2 encoding gates (RY, RZ) per layer * 2 layers = 24 encoding gates
+    assert sum(1 for g in gates if g["role"] == "encoding") == 24
+    # 6 qubits * 2 trainable gates (RY, RZ) per layer * 2 layers = 24 trainable gates
+    assert sum(1 for g in gates if g["role"] == "trainable") == 24
+
+
+@pytest.mark.parametrize(
+    "entanglement,pairs,expected_per_layer,expected_total",
+    [
+        ("none", None, 0, 0),
+        ("all_to_all", None, 15, 30),
+        ("correlation", SYNTHETIC_DEV_CORRELATION_PAIRS, len(SYNTHETIC_DEV_CORRELATION_PAIRS), 2 * len(SYNTHETIC_DEV_CORRELATION_PAIRS)),
+    ],
+)
+def test_all_three_entanglement_configs_and_depths(
+    entanglement: str,
+    pairs: tuple[tuple[int, int], ...] | None,
+    expected_per_layer: int,
+    expected_total: int,
+) -> None:
+    per_layer = get_cnot_pairs(entanglement=entanglement, correlation_pairs=pairs)
+    all_cnots = get_cnot_list(entanglement=entanglement, correlation_pairs=pairs)
+    assert len(per_layer) == expected_per_layer
+    assert len(all_cnots) == expected_total
+
+    qnode = build_quantum_circuit(entanglement=entanglement, correlation_pairs=pairs)
+    x_sample = torch.zeros(NUM_QUBITS, dtype=torch.float32)
+    w_sample = torch.zeros(WEIGHTS_SHAPE, dtype=torch.float32)
+
+    specs = qml.specs(qnode)(x_sample, w_sample)
+    assert estimate_circuit_depth(entanglement=entanglement, correlation_pairs=pairs) == specs["resources"].depth
+
+    summary = get_circuit_summary(entanglement=entanglement, correlation_pairs=pairs)
+    assert summary["num_qubits"] == 6
+    assert summary["num_layers"] == 2
+    assert summary["total_cnot_count"] == expected_total
+    assert summary["is_real_hardware"] is False
+
+
+def test_circuit_and_hqnn_input_output_dimensions() -> None:
+    qnode = build_quantum_circuit(entanglement="none")
+    w = torch.zeros(WEIGHTS_SHAPE, dtype=torch.float32)
+
+    # Single sample (6,) -> 6 Pauli-Z expectations -> 1 combined scalar
+    x_single = torch.linspace(-1.0, 1.0, NUM_QUBITS, dtype=torch.float32)
+    exp_single = qnode(x_single, w)
+    assert len(exp_single) == 6
+    combined_single = combine_pauli_z_expectations(exp_single)
+    assert combined_single.ndim == 0
+
+    # Batch (4, 6) -> 6 tensors of length 4 -> combined shape (4,)
+    x_batch = x_single.unsqueeze(0).repeat(4, 1)
+    exp_batch = qnode(x_batch, w)
+    assert len(exp_batch) == 6
+    assert all(t.shape == (4,) for t in exp_batch)
+    combined_batch = combine_pauli_z_expectations(exp_batch)
+    assert combined_batch.shape == (4,)
+
+    # HQNN wrapper input/output shapes & validation
+    model = HybridQuantumNN(entanglement="none")
+    assert model(x_single).ndim == 0
+    assert model(x_batch).shape == (4,)
+    with pytest.raises(ValueError):
+        model(torch.zeros((2, 5), dtype=torch.float32))
+
+
+# ---------------------------------------------------------------------------
+# HQNN training, prediction variability, and persistence tests
+# ---------------------------------------------------------------------------
+def test_small_training_run_and_input_sensitive_predictions(tmp_path) -> None:
+    # Synthetic, development-only stand-in dataset
+    x_syn, y_syn, meta = generate_synthetic_dev_dataset(n_samples=12, seed=42)
+    assert "SYNTHETIC" in meta["label"]
+
+    loss_w1 = create_cost_sensitive_loss(pos_weight=1.0)(torch.tensor([0.0]), torch.tensor([1.0]))
+    loss_w3 = create_cost_sensitive_loss(pos_weight=3.0)(torch.tensor([0.0]), torch.tensor([1.0]))
+    assert torch.isclose(loss_w3, 3.0 * loss_w1)
+
+    model, summary = train_hqnn(
+        X_train=x_syn,
+        y_train=y_syn,
+        entanglement="correlation",
+        correlation_pairs=SYNTHETIC_DEV_CORRELATION_PAIRS,
+        pos_weight=2.0,
+        epochs=2,
+        batch_size=6,
+        lr=0.05,
+        seed=42,
+        verbose=False,
+    )
+    assert len(summary["loss_history"]) == 2
+    assert all(np.isfinite(val) for val in summary["loss_history"])
+    assert summary["is_real_hardware"] is False
+
+    # Predictions must change when input changes (not hardcoded)
+    x_a = torch.tensor([-2.0, -1.5, -1.0, 0.5, 1.0, 2.0], dtype=torch.float32)
+    x_b = torch.tensor([2.0, 1.5, 1.0, -0.5, -1.0, -2.0], dtype=torch.float32)
+    pred_a = hqnn_predict(x_a, model)
+    pred_b = hqnn_predict(x_b, model)
+
+    assert pred_a["is_probability"] is False
+    assert pred_a["probability"] is None
+    assert pred_a["score_type"] == "raw_uncalibrated_score"
+    assert abs(pred_a["raw_score"] - pred_b["raw_score"]) > 1e-4
+
+    # Save & load weights round-trip
+    ckpt = save_hqnn_weights(
+        model,
+        filepath=tmp_path / "hqnn_correlation.pt",
+        metadata={"dataset": "synthetic_dev_only"},
+    )
+    loaded_model, info = load_hqnn_weights(ckpt)
+    assert info["entanglement"] == "correlation"
+    pred_loaded = hqnn_predict(x_a, loaded_model)
+    assert abs(pred_loaded["raw_score"] - pred_a["raw_score"]) < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# Feature selection & fraud-only correlation isolation tests
+# ---------------------------------------------------------------------------
+def test_feature_selection_returns_six_v_features_and_blocks_class() -> None:
+    X_syn, y_syn = _make_synthetic_xgb_df(n_samples=80, seed=123)
+    xgb_model = xgb.XGBClassifier(
+        n_estimators=10,
+        max_depth=2,
+        random_state=123,
+        eval_metric="logloss",
+    ).fit(X_syn, y_syn)
+
+    top6 = select_top_features(xgb_model, k=6)
+    assert len(top6) == 6
+    assert all(name.startswith("V") and name[1:].isdigit() and 1 <= int(name[1:]) <= 28 for name in top6)
+    assert "Time" not in top6 and "Amount" not in top6 and "Class" not in top6
+
+    # Reject Class if accidentally included as an input feature
+    X_leak = X_syn.copy()
+    X_leak["Class"] = y_syn
+    leaky_model = xgb.XGBClassifier(n_estimators=5, max_depth=2, eval_metric="logloss").fit(X_leak, y_syn)
+    with pytest.raises(ValueError, match="leakage"):
+        select_top_features(leaky_model, k=6)
+
+
+def test_correlation_functions_use_only_passed_rows() -> None:
+    cols = ["V1", "V2", "V3", "V4", "V5", "V6"]
+    base = np.linspace(-2.0, 2.0, 10)
+
+    # Dataset A: V1 and V2 positively correlated in fraud rows, negatively correlated in legit rows
+    X_pos_fraud = pd.DataFrame(
+        {
+            "V1": base,
+            "V2": base + 0.05,
+            "V3": np.sin(base),
+            "V4": np.cos(base),
+            "V5": base**2,
+            "V6": -base * 0.1,
+        }
+    )
+    # Dataset B: V1 and V2 negatively correlated
+    X_neg_fraud = X_pos_fraud.copy()
+    X_neg_fraud["V2"] = -base - 0.05
+
+    corr_pos = fraud_correlation_matrix(X_pos_fraud)
+    corr_neg = fraud_correlation_matrix(X_neg_fraud)
+    assert corr_pos.loc["V1", "V2"] > 0.9
+    assert corr_neg.loc["V1", "V2"] < -0.9
+
+    # Filtering fraud training rows must ignore non-fraud rows completely
+    X_legit_opposite = X_neg_fraud.copy()
+    X_combined = pd.concat([X_pos_fraud, X_legit_opposite], ignore_index=True)
+    y_combined = np.array([1] * len(X_pos_fraud) + [0] * len(X_legit_opposite))
+
+    filtered_fraud = filter_fraud_training_rows(X_combined, y_combined, selected_features=cols)
+    assert len(filtered_fraud) == len(X_pos_fraud)
+    corr_filtered = fraud_correlation_matrix(filtered_fraud)
+    assert np.allclose(corr_filtered.to_numpy(), corr_pos.to_numpy(), atol=1e-12)
+
+    # Selecting CNOT pairs must respect k <= 15 and return strongest |corr|
+    cnot_pairs = select_cnot_pairs(corr_filtered, k=5)
+    assert len(cnot_pairs) == 5
+    assert (0, 1) in cnot_pairs
+
+    # Too few fraud rows (< 5) falls back safely to 0 off-diagonal and [] CNOTs
+    tiny_corr = fraud_correlation_matrix(X_pos_fraud.iloc[:3])
+    assert tiny_corr.attrs["stability"]["fallback_applied"] is True
+    assert select_cnot_pairs(tiny_corr, k=5) == []
+
+
+def test_correlation_plot_saves_png(tmp_path) -> None:
+    X_syn, y_syn = _make_synthetic_xgb_df(n_samples=60, seed=99)
+    cols = ["V14", "V17", "V12", "V10", "V4", "V11"]
+    X_fraud = filter_fraud_training_rows(X_syn, y_syn, selected_features=cols)
+    corr = fraud_correlation_matrix(X_fraud)
+    pairs = select_cnot_pairs(corr, k=5)
+
+    out_png = plot_correlation_graph(
+        corr,
+        pairs,
+        output_path=tmp_path / "corr_plot.png",
+        is_synthetic=True,
+    )
+    assert out_png.exists()
+    assert out_png.stat().st_size > 0
