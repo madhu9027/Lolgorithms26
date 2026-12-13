@@ -1,18 +1,7 @@
-<<<<<<< HEAD
-<<<<<<< HEAD
-﻿import streamlit as st
-
-st.title("Adaptive Routing")
-st.write("Coming soon — stub shell.")
-=======
 """Streamlit page for inspecting adaptive routing to quantum simulation."""
 
-=======
-import numpy as np
->>>>>>> f82a5ee2b39636102ffdd9e6837d886e29d09f41
 import streamlit as st
 
-<<<<<<< HEAD
 from src.config import (
     DISAGREEMENT_THRESHOLD,
     MODEL_VERSION,
@@ -217,11 +206,3 @@ def render_adaptive_routing_page() -> None:
 
 
 render_adaptive_routing_page()
->>>>>>> origin/main
-=======
-st.title("Adaptive Uncertainty Routing (0.02 - 0.05 Capacity)")
-
-cap = st.slider("Batch Capacity", MIN_CAPACITY, MAX_CAPACITY, DEFAULT_CAPACITY, 0.01)
-res = predict_batch(np.array([0.05, 0.5, 0.49, 0.9, 0.52, 0.1]), capacity=cap)
-st.write({"routed_count": res["routed_count"], "actual_pct": round(res["actual_pct"], 2), "routed_indices": res["routed_indices"]})
->>>>>>> f82a5ee2b39636102ffdd9e6837d886e29d09f41

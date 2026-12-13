@@ -1,9 +1,24 @@
-<<<<<<< HEAD
-﻿from __future__ import annotations
+"""Prediction pipeline entry points for Q-Triage."""
 
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+import math
+from pathlib import Path
+import time
 from typing import Any
 
+from src.config import (
+    DISAGREEMENT_THRESHOLD,
+    MODEL_VERSION,
+    QUANTUM_LABEL,
+    ROUTING_CAPACITY,
+    UNCERTAINTY_THRESHOLD,
+)
 from src.pipeline.fallback import QUANTUM_SIMULATION_NOTE, resolve_quantum_fallback
+from src.pipeline.result_schema import PredictionResult
+from src.routing.adaptive_router import route_batch, route_batch_with_reasons
+from src.routing.uncertainty import compute_uncertainty
 
 
 class FraudPredictor:
@@ -78,25 +93,7 @@ class FraudPredictor:
             "status_note": resolved["status_note"],
             "simulation_disclaimer": self.simulation_note,
         }
-=======
-"""Prediction pipeline entry points for Q-Triage."""
 
-from collections.abc import Callable, Sequence
-import math
-from pathlib import Path
-import time
-from typing import Any
-
-from src.config import (
-    DISAGREEMENT_THRESHOLD,
-    MODEL_VERSION,
-    QUANTUM_LABEL,
-    ROUTING_CAPACITY,
-    UNCERTAINTY_THRESHOLD,
-)
-from src.pipeline.result_schema import PredictionResult
-from src.routing.adaptive_router import route_batch, route_batch_with_reasons
-from src.routing.uncertainty import compute_uncertainty
 
 DEFAULT_ARTIFACTS_DIR = Path("artifacts/models")
 
@@ -433,4 +430,3 @@ def compute_disagreement(classical_prob: float, quantum_sim_prob: float) -> floa
     validated_classical = _validate_probability(classical_prob, "classical_prob")
     validated_quantum = _validate_probability(quantum_sim_prob, "quantum_sim_prob")
     return float(round(abs(validated_classical - validated_quantum), 12))
->>>>>>> origin/main

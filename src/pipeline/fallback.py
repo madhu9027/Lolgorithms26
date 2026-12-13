@@ -1,7 +1,13 @@
-<<<<<<< HEAD
-﻿from __future__ import annotations
+"""Classical fallback prediction path and quantum simulation fallback helpers for Q-Triage."""
 
-from typing import Any
+from __future__ import annotations
+
+import time
+from typing import Any, Optional
+
+from src.config import MODEL_VERSION, QUANTUM_LABEL
+from src.pipeline.result_schema import PredictionResult
+from src.routing.uncertainty import compute_uncertainty
 
 QUANTUM_SIMULATION_NOTE = (
     "Quantum outputs in Q-Triage come from a classical quantum simulation "
@@ -45,15 +51,6 @@ def resolve_quantum_fallback(
         "status_note": reason,
         "simulation_disclaimer": QUANTUM_SIMULATION_NOTE,
     }
-=======
-"""Classical fallback prediction path for Q-Triage."""
-
-import time
-from typing import Optional
-
-from src.config import MODEL_VERSION, QUANTUM_LABEL
-from src.pipeline.result_schema import PredictionResult
-from src.routing.uncertainty import compute_uncertainty
 
 
 def fallback_predict(
@@ -94,4 +91,3 @@ def fallback_predict(
         total_time_s=elapsed,
         error_message=error_message,
     )
->>>>>>> origin/main
