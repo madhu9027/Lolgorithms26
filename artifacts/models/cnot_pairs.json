@@ -1,0 +1,90 @@
+{
+  "features": [
+    "V14",
+    "V4",
+    "V10",
+    "V20",
+    "V8",
+    "V13"
+  ],
+  "qubit_mapping": {
+    "V14": {
+      "qubit": 0,
+      "feature": "V14"
+    },
+    "V4": {
+      "qubit": 1,
+      "feature": "V4"
+    },
+    "V10": {
+      "qubit": 2,
+      "feature": "V10"
+    },
+    "V20": {
+      "qubit": 3,
+      "feature": "V20"
+    },
+    "V8": {
+      "qubit": 4,
+      "feature": "V8"
+    },
+    "V13": {
+      "qubit": 5,
+      "feature": "V13"
+    }
+  },
+  "pairs": [
+    {
+      "control": 0,
+      "target": 2,
+      "control_feature": "V14",
+      "target_feature": "V10",
+      "correlation": 0.6935993007466354,
+      "abs_correlation": 0.6935993007466354
+    },
+    {
+      "control": 1,
+      "target": 2,
+      "control_feature": "V4",
+      "target_feature": "V10",
+      "correlation": -0.6662666168321115,
+      "abs_correlation": 0.6662666168321115
+    },
+    {
+      "control": 0,
+      "target": 1,
+      "control_feature": "V14",
+      "target_feature": "V4",
+      "correlation": -0.6464100971871926,
+      "abs_correlation": 0.6464100971871926
+    },
+    {
+      "control": 2,
+      "target": 4,
+      "control_feature": "V10",
+      "target_feature": "V8",
+      "correlation": -0.5307831382624417,
+      "abs_correlation": 0.5307831382624417
+    },
+    {
+      "control": 0,
+      "target": 4,
+      "control_feature": "V14",
+      "target_feature": "V8",
+      "correlation": -0.5103484200582122,
+      "abs_correlation": 0.5103484200582122
+    }
+  ],
+  "method": "spearman",
+  "num_fraud_rows_used": 394,
+  "stability": {
+    "method": "spearman",
+    "n_fraud_rows": 394,
+    "min_samples": 5,
+    "is_stable": true,
+    "fallback_applied": false,
+    "zero_variance_features": [],
+    "nan_pairs_replaced": 0,
+    "reason": null
+  }
+}

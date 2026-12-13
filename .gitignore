@@ -1,22 +1,10 @@
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> f82a5ee2b39636102ffdd9e6837d886e29d09f41
-﻿data/*.csv
-artifacts/models/
-__pycache__/
 .venv/
-venv/
-<<<<<<< HEAD
-=======
 __pycache__/
+*.pyc
 *.py[cod]
+.env
+.ipynb_checkpoints/
 .pytest_cache/
-data/creditcard.csv
->>>>>>> origin/main
-=======
-﻿__pycache__/
-*.py[cod]
-.pytest_cache/
-data/creditcard.csv
->>>>>>> f82a5ee2b39636102ffdd9e6837d886e29d09f41
+data/
+artifacts/models/*_epoch_*.pt
+artifacts/models/*_quick*

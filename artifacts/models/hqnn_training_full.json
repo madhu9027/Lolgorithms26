@@ -1,0 +1,14 @@
+{
+  "mode": "full",
+  "mode_label": "full",
+  "seed": 42,
+  "train_rows": 4785,
+  "validation_rows": 2051,
+  "train_fraud": 218,
+  "train_legitimate": 4567,
+  "pos_weight": 20.94954128440367,
+  "epochs_used": {
+    "correlation": 6
+  },
+  "skipped_variants": []
+}
