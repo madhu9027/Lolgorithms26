@@ -31,6 +31,7 @@ from src.quantum.circuit import (
     get_trainable_parameter_count,
 )
 from src.quantum.correlation_graph import (
+    build_correlation_graph,
     filter_fraud_training_rows,
     fraud_correlation_matrix,
     plot_correlation_graph,
@@ -293,6 +294,81 @@ def test_correlation_plot_saves_png(tmp_path) -> None:
     )
     assert out_png.exists()
     assert out_png.stat().st_size > 0
+
+
+def test_build_correlation_graph_artifacts_and_pair_order(tmp_path) -> None:
+    X_syn, y_syn = _make_synthetic_xgb_df(n_samples=120, seed=321)
+    train_df = X_syn.copy()
+    train_df["Class"] = y_syn
+
+    booster = xgb.XGBClassifier(
+        n_estimators=20,
+        max_depth=3,
+        random_state=321,
+        eval_metric="logloss",
+    ).fit(train_df.drop(columns=["Class"]), y_syn)
+
+    result = build_correlation_graph(
+        train_df,
+        booster,
+        k=5,
+        json_path=tmp_path / "cnot_pairs.json",
+        graph_path=tmp_path / "correlation_graph.png",
+    )
+
+    features = result["features"]
+    corr = result["correlation_matrix"]
+    pairs = result["cnot_pairs"]
+    assert len(features) == 6
+    assert all(name.startswith("V") for name in features)
+    assert corr.shape == (6, 6)
+    assert np.allclose(corr.to_numpy(), corr.to_numpy().T)
+    assert len(pairs) == 5
+
+    abs_values = [abs(corr.iloc[i, j]) for i, j in pairs]
+    assert abs_values == sorted(abs_values, reverse=True)
+    assert (tmp_path / "cnot_pairs.json").exists()
+    assert (tmp_path / "correlation_graph.png").exists()
+
+    import json
+
+    payload = json.loads((tmp_path / "cnot_pairs.json").read_text(encoding="utf-8"))
+    assert payload["features"] == features
+    assert payload["method"] == "spearman"
+    assert payload["num_fraud_rows_used"] == int(train_df["Class"].sum())
+    assert len(payload["pairs"]) == 5
+
+
+def test_build_correlation_graph_uses_only_passed_rows(tmp_path) -> None:
+    X_syn, y_syn = _make_synthetic_xgb_df(n_samples=100, seed=55)
+    train_df = X_syn.copy()
+    train_df["Class"] = y_syn
+
+    booster = xgb.XGBClassifier(
+        n_estimators=10,
+        max_depth=2,
+        random_state=55,
+        eval_metric="logloss",
+    ).fit(train_df.drop(columns=["Class"]), y_syn)
+
+    fraud_df = train_df.loc[train_df["Class"] == 1].copy()
+    fraud_df["V14"] = np.linspace(-3.0, 3.0, len(fraud_df))
+    fraud_df["V10"] = -fraud_df["V14"]
+
+    result = build_correlation_graph(
+        fraud_df,
+        booster,
+        k=5,
+        json_path=tmp_path / "passed_cnot_pairs.json",
+        graph_path=tmp_path / "passed_correlation_graph.png",
+    )
+
+    corr = result["correlation_matrix"]
+    assert result["num_fraud_rows_used"] == len(fraud_df)
+    expected = fraud_correlation_matrix(
+        fraud_df.loc[:, result["features"]]
+    )
+    assert np.allclose(corr.to_numpy(), expected.to_numpy())
 
 
 # ---------------------------------------------------------------------------

@@ -27,6 +27,7 @@ Important safeguards:
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
@@ -46,6 +47,7 @@ from src.quantum.feature_selection import (
     extract_selected_features,
     is_eligible_v_feature,
     select_top_features,
+    select_top_features_with_scores,
 )
 
 logger = logging.getLogger(__name__)
@@ -399,6 +401,107 @@ def plot_correlation_graph(
     fig.savefig(target_path, dpi=150)
     plt.close(fig)
     return target_path
+
+
+def build_correlation_graph(
+    train_df: pd.DataFrame,
+    booster: Any,
+    k: int = DEFAULT_NUM_CORRELATION_CNOTS,
+    json_path: str | Path = Path("artifacts/models/cnot_pairs.json"),
+    graph_path: str | Path = DEFAULT_GRAPH_OUTPUT_PATH,
+) -> dict[str, Any]:
+    """Build Stage-2 features, fraud-only correlations, and sparse CNOT output.
+
+    ``train_df`` must be the caller's development training partition (or one
+    cross-validation training fold). Only its fraud-labelled rows are used for
+    correlations; test rows are never accessed by this function. The Booster
+    must therefore be fitted on the corresponding training partition.
+
+    k=5 is used because it is sparse (five of 15 possible pairs), keeps all six
+    qubits addressable in this small graph, and reduces CNOT count/depth relative
+    to all-to-all entanglement while retaining the strongest fraud correlations.
+    """
+    if not isinstance(train_df, pd.DataFrame):
+        raise TypeError(
+            f"Expected train_df to be a pandas DataFrame, got {type(train_df).__name__}."
+        )
+    if TARGET_COLUMN_NAME not in train_df.columns:
+        raise ValueError(
+            f"train_df must contain the '{TARGET_COLUMN_NAME}' label column."
+        )
+    if k != DEFAULT_NUM_CORRELATION_CNOTS:
+        raise ValueError(
+            f"Only k={DEFAULT_NUM_CORRELATION_CNOTS} is supported by the quantum bottleneck."
+        )
+
+    feature_names = [str(col) for col in train_df.columns if str(col) != TARGET_COLUMN_NAME]
+    selected_features, feature_scores = select_top_features_with_scores(
+        booster,
+        k=NUM_QUBITS,
+        feature_names=feature_names,
+        importance_type="gain",
+    )
+
+    X_fraud = filter_fraud_training_rows(
+        train_df,
+        train_df[TARGET_COLUMN_NAME].to_numpy(),
+        selected_features=selected_features,
+    )
+    correlation_matrix = fraud_correlation_matrix(X_fraud)
+    cnot_pairs = select_cnot_pairs(
+        correlation_matrix,
+        k=k,
+        min_abs_corr=DEFAULT_MIN_ABS_CORR,
+    )
+
+    qubit_mapping = {
+        str(feature): {"qubit": qubit, "feature": str(feature)}
+        for qubit, feature in enumerate(selected_features)
+    }
+    pair_details = describe_cnot_pairs(cnot_pairs, correlation_matrix)
+    stability = dict(correlation_matrix.attrs.get("stability", {}))
+    num_fraud_rows = len(X_fraud)
+
+    json_payload = {
+        "features": selected_features,
+        "qubit_mapping": qubit_mapping,
+        "pairs": [
+            {
+                "control": detail["control_qubit"],
+                "target": detail["target_qubit"],
+                "control_feature": detail["feature_a"],
+                "target_feature": detail["feature_b"],
+                "correlation": detail["correlation"],
+                "abs_correlation": detail["abs_correlation"],
+            }
+            for detail in pair_details
+        ],
+        "method": DEFAULT_CORR_METHOD,
+        "num_fraud_rows_used": num_fraud_rows,
+        "stability": stability,
+    }
+    json_target = Path(json_path)
+    json_target.parent.mkdir(parents=True, exist_ok=True)
+    json_target.write_text(json.dumps(json_payload, indent=2), encoding="utf-8")
+
+    plot_target = plot_correlation_graph(
+        correlation_matrix,
+        cnot_pairs,
+        output_path=graph_path,
+        is_synthetic=False,
+    )
+
+    return {
+        "features": selected_features,
+        "correlation_matrix": correlation_matrix,
+        "stability": stability,
+        "cnot_pairs": cnot_pairs,
+        "feature_scores": feature_scores,
+        "num_fraud_rows_used": num_fraud_rows,
+        "qubit_mapping": qubit_mapping,
+        "json_path": json_target,
+        "graph_path": plot_target,
+    }
 
 
 def _generate_synthetic_v_dataset(

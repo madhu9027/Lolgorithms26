@@ -29,8 +29,17 @@ from src.classical.xgboost_model import (
 from src.routing.adaptive_router import (
     DEFAULT_CAPACITY,
     fit_single_tx_threshold,
+    route_batch,
     save_router_config,
 )
+from src.quantum.feature_selection import extract_selected_features, select_top_features
+from src.quantum.correlation_graph import (
+    filter_fraud_training_rows,
+    fraud_correlation_matrix,
+    plot_correlation_graph,
+    select_cnot_pairs,
+)
+from src.quantum.hqnn import train_all_hqnn_variants
 
 
 def _stratified_val_mask(y: pd.Series, val_fraction: float = 0.20, random_state: int = 42) -> np.ndarray:
@@ -176,6 +185,98 @@ def main():
     Path("artifacts").mkdir(parents=True, exist_ok=True)
     oof_df.to_csv("artifacts/oof_stage1.csv", index=False)
     joblib.dump(oof_df, "artifacts/oof_stage1.joblib")
+
+    # Stage 2/3: route only the most uncertain OOF development examples.
+    routed_positions, routed_pct = route_batch(
+        oof_df["stage1_oof_prob"].to_numpy(),
+        capacity=DEFAULT_CAPACITY,
+    )
+    routed_oof = oof_df.iloc[routed_positions].copy()
+    routed_fraud = int(routed_oof["Class"].sum())
+    routed_legit = int(len(routed_oof) - routed_fraud)
+
+    selected_features = select_top_features(
+        booster,
+        k=6,
+        feature_names=list(tr_scaled.drop(columns=["Class"]).columns),
+    )
+
+    tr_fraud = filter_fraud_training_rows(
+        tr_scaled.drop(columns=["Class"]),
+        tr_scaled["Class"].to_numpy(),
+        selected_features=selected_features,
+    )
+    correlation_matrix = fraud_correlation_matrix(tr_fraud)
+    correlation_pairs = select_cnot_pairs(correlation_matrix, k=5)
+    plot_correlation_graph(
+        correlation_matrix,
+        correlation_pairs,
+        output_path=Path("artifacts/plots/fraud_correlation_graph.png"),
+        is_synthetic=False,
+    )
+
+    print(
+        f"Routed to quantum: {len(routed_oof)} examples "
+        f"({routed_pct:.2f}% of OOF dev data) | "
+        f"fraud={routed_fraud} | legitimate={routed_legit}"
+    )
+    print(
+        f"Selected quantum features: {selected_features} | "
+        f"Correlation CNOT pairs: {correlation_pairs}"
+    )
+
+    if len(routed_oof) > 0:
+        dev_scaled = transform_with_scaler(dev_full, loaded_scaler)
+        routed_rows = dev_scaled.loc[routed_oof["row_index"].to_numpy()]
+        routed_X = extract_selected_features(routed_rows, selected_features).to_numpy(dtype=np.float32)
+        routed_y = routed_oof["Class"].to_numpy(dtype=np.int64)
+
+        rng = np.random.default_rng(42)
+        val_positions = []
+        train_positions = []
+        for cls in (0, 1):
+            cls_positions = np.flatnonzero(routed_y == cls)
+            if len(cls_positions) == 0:
+                continue
+            rng.shuffle(cls_positions)
+            n_val = max(1, int(round(0.20 * len(cls_positions)))) if len(cls_positions) > 1 else 0
+            val_positions.extend(cls_positions[:n_val].tolist())
+            train_positions.extend(cls_positions[n_val:].tolist())
+
+        if (
+            len(train_positions) > 0
+            and len(val_positions) > 0
+            and len(set(routed_y[val_positions].tolist())) == 2
+            and len(set(routed_y[train_positions].tolist())) == 2
+        ):
+            tr_pos = np.asarray(train_positions, dtype=int)
+            va_pos = np.asarray(val_positions, dtype=int)
+            train_all_hqnn_variants(
+                X_train=routed_X[tr_pos],
+                y_train=routed_y[tr_pos],
+                X_val=routed_X[va_pos],
+                y_val=routed_y[va_pos],
+                correlation_pairs=correlation_pairs,
+                selected_features=selected_features,
+                mode=args.mode,
+                seed=42,
+                artifacts_dir=Path("artifacts/models"),
+                save_artifacts=True,
+                verbose=False,
+            )
+        elif routed_fraud < 5:
+            print(
+                "Quantum training warning: too few routed fraud examples "
+                f"(fraud={routed_fraud}, legitimate={routed_legit}); "
+                "training was skipped because routed validation/training splits "
+                "could not contain both classes."
+            )
+        else:
+            print(
+                "Quantum training warning: routed examples could not produce "
+                "training and validation splits containing both classes; "
+                f"routed fraud={routed_fraud}, legitimate={routed_legit}. Training skipped."
+            )
 
     print(
         f"Mode: {args.mode} | Calibrator: {cal_report['winner']} "
