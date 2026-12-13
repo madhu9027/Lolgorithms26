@@ -9,6 +9,7 @@ from src.routing.adaptive_router import (
     DEFAULT_CAPACITY,
     MAX_CAPACITY,
     MIN_CAPACITY,
+    actual_routed_percentage,
     load_router_config,
     route_batch,
     route_single_transaction,
@@ -65,9 +66,9 @@ with tab_batch:
     cal_p = apply_calibrator(raw_p, calibrator)
     unc = compute_uncertainty(cal_p)
 
-    routed_pos, actual_pct = route_batch(cal_p, capacity=capacity)
-    routed_mask = np.zeros(len(sample_df), dtype=bool)
-    routed_mask[routed_pos] = True
+    routed_bools = route_batch(cal_p, capacity=capacity)
+    routed_mask = np.asarray(routed_bools, dtype=bool)
+    actual_pct = actual_routed_percentage(routed_bools)
 
     res_df = pd.DataFrame({
         "row_id": sample_df.index,
