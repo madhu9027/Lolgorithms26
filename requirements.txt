@@ -1,0 +1,12 @@
+joblib
+matplotlib
+networkx
+numpy
+pandas
+pennylane
+plotly
+scikit-learn
+shap
+streamlit>=1.50.0
+torch
+xgboost
