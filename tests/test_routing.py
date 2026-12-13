@@ -1,9 +1,10 @@
-<<<<<<< HEAD
 """Unit tests for Q-Triage uncertainty and quantum simulation routing."""
 
 import math
 from pathlib import Path
 import sys
+
+import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -11,22 +12,14 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.routing.adaptive_router import (
     actual_routed_percentage,
+    fit_single_tx_threshold,
     route_batch,
     route_batch_with_reasons,
-=======
-import unittest
-import numpy as np
-from src.routing.adaptive_router import (
-    fit_single_tx_threshold,
-    predict_batch,
-    route_batch,
     route_single_transaction,
->>>>>>> origin/main
 )
 from src.routing.uncertainty import compute_uncertainty
 
 
-<<<<<<< HEAD
 def _assert_raises_value_error(fn, *args, **kwargs) -> None:
     """Assert that calling fn raises ValueError."""
     try:
@@ -37,19 +30,25 @@ def _assert_raises_value_error(fn, *args, **kwargs) -> None:
 
 
 def test_uncertainty_bounds_and_peak() -> None:
-    """Verify margin-based uncertainty peaks at 0.5 and equals 0.0 at 0.0 and 1.0."""
+    """Verify scalar and 1D sequence uncertainty peaks at 0.5 and equals 0.0 at bounds."""
     assert compute_uncertainty(0.5) == 1.0
     assert compute_uncertainty(0.0) == 0.0
     assert compute_uncertainty(1.0) == 0.0
-    assert abs(compute_uncertainty(0.25) - 0.5) < 1e-12
-    assert abs(compute_uncertainty(0.75) - 0.5) < 1e-12
+    assert abs(float(compute_uncertainty(0.25)) - 0.5) < 1e-12
+    assert abs(float(compute_uncertainty(0.75)) - 0.5) < 1e-12
     assert isinstance(compute_uncertainty(0.4), float)
+
+    vec = compute_uncertainty([0.01, 0.50, 0.25, 0.99])
+    assert isinstance(vec, np.ndarray)
+    assert abs(float(vec[1]) - 1.0) < 1e-12
+    assert float(vec[0]) < float(vec[2]) < float(vec[1])
 
 
 def test_invalid_probability_raises_value_error() -> None:
     """Verify NaN and out-of-range probabilities raise ValueError without clamping."""
     for bad_prob in (math.nan, -0.1, 1.1, float("-inf"), float("inf")):
         _assert_raises_value_error(compute_uncertainty, bad_prob)
+        _assert_raises_value_error(compute_uncertainty, [0.5, bad_prob])
         _assert_raises_value_error(route_batch, [0.5, bad_prob], 0.5)
         _assert_raises_value_error(route_batch, [bad_prob], 0.0)
         _assert_raises_value_error(route_batch_with_reasons, [bad_prob], 0.5)
@@ -70,6 +69,18 @@ def test_eight_transaction_example_at_three_percent() -> None:
     assert routed == [False, True, False, False, False, False, False, False]
     assert sum(routed) == 1
     assert actual_routed_percentage(routed) == 12.5
+
+
+def test_capacity_scaling_and_small_batch_minimum_one() -> None:
+    """Verify batch capacity routing percentages on 100-item and 2-item batches."""
+    probs_100 = np.linspace(0.01, 0.99, 100)
+    routed_100 = route_batch(probs_100, capacity=0.03)
+    assert sum(routed_100) == 3
+    assert abs(actual_routed_percentage(routed_100) - 3.0) < 1e-12
+
+    routed_small = route_batch([0.1, 0.5], capacity=0.02)
+    assert routed_small == [False, True]
+    assert abs(actual_routed_percentage(routed_small) - 50.0) < 1e-12
 
 
 def test_tie_breaking_by_transaction_id_and_position() -> None:
@@ -128,71 +139,29 @@ def test_route_batch_empty_zero_full_and_reasons() -> None:
     assert actual_routed_percentage(full_routed) == 100.0
 
 
+def test_single_tx_threshold_and_reason() -> None:
+    """Verify fitted single-transaction threshold routing with quantum simulation reasons."""
+    thresh = fit_single_tx_threshold([0.01, 0.5, 0.02, 0.98, 0.03], capacity=0.03)
+    high = route_single_transaction(0.5, thresh)
+    low = route_single_transaction(0.001, thresh)
+    assert high["routed"] is True
+    assert "quantum simulation" in high["reason"]
+    assert low["routed"] is False
+    assert "quantum simulation" in low["reason"]
+
+
 def run_all_tests() -> None:
     """Execute all routing tests without requiring pytest."""
     test_uncertainty_bounds_and_peak()
     test_invalid_probability_raises_value_error()
     test_invalid_capacity_raises_value_error()
     test_eight_transaction_example_at_three_percent()
+    test_capacity_scaling_and_small_batch_minimum_one()
     test_tie_breaking_by_transaction_id_and_position()
     test_route_batch_empty_zero_full_and_reasons()
+    test_single_tx_threshold_and_reason()
     print("ALL_ROUTING_TESTS_OK")
 
 
 if __name__ == "__main__":
     run_all_tests()
-=======
-class TestRouting(unittest.TestCase):
-    def test_higher_uncertainty_ranks_first(self):
-        probs = [0.01, 0.50, 0.25, 0.99]
-        u = compute_uncertainty(probs)
-        self.assertAlmostEqual(u[1], 1.0)
-        self.assertLess(u[0], u[2])
-        self.assertLess(u[2], u[1])
-        routed, _ = route_batch(probs, capacity=0.05)
-        self.assertEqual(routed, [1])
-
-    def test_capacity_and_actual_percentage(self):
-        probs = np.linspace(0.01, 0.99, 100)
-        routed, actual_pct = route_batch(probs, capacity=0.03)
-        self.assertEqual(len(routed), 3)
-        self.assertAlmostEqual(actual_pct, 3.0)
-        res = predict_batch(probs, capacity=0.04)
-        self.assertEqual(res["routed_count"], 4)
-        self.assertAlmostEqual(res["actual_pct"], 4.0)
-        self.assertEqual(len(res["reasons"]), 100)
-
-    def test_small_batch_rounding(self):
-        routed, actual_pct = route_batch([0.1, 0.5], capacity=0.02)
-        self.assertEqual(len(routed), 1)
-        self.assertAlmostEqual(actual_pct, 50.0)
-
-    def test_ties_broken_by_index(self):
-        # Two items with equal max uncertainty (0.5 vs 0.5)
-        probs = [0.25, 0.75, 0.0]
-        routed, _ = route_batch(probs, capacity=0.05)
-        self.assertEqual(routed, [0])
-
-    def test_invalid_inputs_rejected(self):
-        with self.assertRaises(ValueError):
-            compute_uncertainty([0.5, np.nan])
-        with self.assertRaises(ValueError):
-            compute_uncertainty([-0.1, 0.5])
-        with self.assertRaises(ValueError):
-            compute_uncertainty([0.5, 1.2])
-        with self.assertRaises(ValueError):
-            route_batch([0.5, 0.4], capacity=0.10)
-
-    def test_single_tx_threshold_and_reason(self):
-        thresh = fit_single_tx_threshold([0.01, 0.5, 0.02, 0.98, 0.03], capacity=0.03)
-        high = route_single_transaction(0.5, thresh)
-        low = route_single_transaction(0.001, thresh)
-        self.assertTrue(high["routed"])
-        self.assertIn("reason", high)
-        self.assertFalse(low["routed"])
-        self.assertIn("reason", low)
-
-
-if __name__ == "__main__":
-    unittest.main()
->>>>>>> origin/main

@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 """Adaptive capacity-constrained routing for Q-Triage quantum simulation.
 
 Minimum-one rule:
@@ -9,46 +8,35 @@ zero transactions are routed.
 
 from collections.abc import Sequence
 import math
+from pathlib import Path
+
+import joblib
+import numpy as np
 
 from src.routing.uncertainty import compute_uncertainty
 
+DEFAULT_CAPACITY: float = 0.03
+MIN_CAPACITY: float = 0.02
+MAX_CAPACITY: float = 0.05
 
-def _validate_capacity(capacity: float) -> float:
-    """Validate that capacity is not NaN and lies within [0.0, 1.0]."""
+
+def validate_capacity(capacity: float) -> float:
+    """Validate that capacity is finite and lies within [0.0, 1.0]."""
     cap = float(capacity)
     if math.isnan(cap) or not (0.0 <= cap <= 1.0):
         raise ValueError(
             f"capacity must be in [0.0, 1.0] and not NaN, got {capacity!r}"
-=======
-﻿import math
-from pathlib import Path
-import joblib
-import numpy as np
-from src.routing.uncertainty import compute_uncertainty
-
-DEFAULT_CAPACITY = 0.03
-MIN_CAPACITY = 0.02
-MAX_CAPACITY = 0.05
-
-
-def validate_capacity(capacity: float) -> float:
-    cap = float(capacity)
-    if not np.isfinite(cap) or not (MIN_CAPACITY <= cap <= MAX_CAPACITY):
-        raise ValueError(
-            f"capacity must be between {MIN_CAPACITY:.2f} and {MAX_CAPACITY:.2f}, got {capacity}"
->>>>>>> origin/main
         )
     return cap
 
 
-<<<<<<< HEAD
 def _evaluate_batch(
     probs: Sequence[float],
     capacity: float,
     transaction_ids: Sequence[str] | None = None,
 ) -> list[tuple[bool, str]]:
-    """Compute per-transaction routing decisions and quantum simulation explanations."""
-    cap = _validate_capacity(capacity)
+    """Compute per-transaction routing decisions and quantum simulation reasons."""
+    cap = validate_capacity(capacity)
     n = len(probs)
 
     if transaction_ids is not None and len(transaction_ids) != n:
@@ -56,7 +44,7 @@ def _evaluate_batch(
             f"transaction_ids length ({len(transaction_ids)}) must match probs length ({n})"
         )
 
-    uncertainties = [compute_uncertainty(p) for p in probs]
+    uncertainties = [float(compute_uncertainty(p)) for p in probs]
 
     if n == 0:
         return []
@@ -110,7 +98,7 @@ def _evaluate_batch(
 
 def route_batch(
     probs: Sequence[float],
-    capacity: float,
+    capacity: float = DEFAULT_CAPACITY,
     transaction_ids: Sequence[str] | None = None,
 ) -> list[bool]:
     """Route top-uncertainty transactions to quantum simulation within capacity [0, 1]."""
@@ -119,7 +107,7 @@ def route_batch(
 
 def route_batch_with_reasons(
     probs: Sequence[float],
-    capacity: float,
+    capacity: float = DEFAULT_CAPACITY,
     transaction_ids: Sequence[str] | None = None,
 ) -> list[tuple[bool, str]]:
     """Return (routed, reason) tuples for each transaction in the batch."""
@@ -131,23 +119,15 @@ def actual_routed_percentage(routed: Sequence[bool]) -> float:
     if not routed:
         return 0.0
     return float((sum(1 for flag in routed if flag) / len(routed)) * 100.0)
-=======
-def route_batch(probs, capacity: float = DEFAULT_CAPACITY):
-    cap = validate_capacity(capacity)
-    u = compute_uncertainty(probs)
-    n = len(u)
-    if n == 0:
-        return [], 0.0
-    k = min(n, max(1, math.ceil(cap * n)))
-    order = sorted(range(n), key=lambda idx: (-float(u[idx]), idx))
-    routed_indices = sorted(order[:k])
-    actual_pct = (k / n) * 100.0
-    return routed_indices, actual_pct
 
 
-def fit_single_tx_threshold(val_probs, capacity: float = DEFAULT_CAPACITY) -> float:
+def fit_single_tx_threshold(
+    val_probs: Sequence[float],
+    capacity: float = DEFAULT_CAPACITY,
+) -> float:
+    """Fit single-transaction routing threshold from validation probabilities only."""
     cap = validate_capacity(capacity)
-    u_val = compute_uncertainty(val_probs)
+    u_val = np.asarray(compute_uncertainty(val_probs), dtype=float)
     if len(u_val) == 0:
         raise ValueError("val_probs must be non-empty")
     return float(np.quantile(u_val, 1.0 - cap))
@@ -158,6 +138,7 @@ def save_router_config(
     capacity: float = DEFAULT_CAPACITY,
     path: str = "artifacts/models/router_config.joblib",
 ) -> Path:
+    """Persist fitted quantum simulation router configuration to disk."""
     cap = validate_capacity(capacity)
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -174,18 +155,19 @@ def save_router_config(
 
 
 def load_router_config(path: str = "artifacts/models/router_config.joblib") -> dict:
+    """Load persisted quantum simulation router configuration from disk."""
     return joblib.load(path)
 
 
 def route_single_transaction(prob: float, threshold: float) -> dict:
-    arr = compute_uncertainty([prob])
-    u = float(arr[0])
+    """Route a single transaction using a fitted uncertainty threshold."""
+    u = float(compute_uncertainty(prob))
     thresh = float(threshold)
     routed = bool(u >= thresh)
     reason = (
-        "above fitted uncertainty threshold"
+        "routed to quantum simulation: above fitted uncertainty threshold"
         if routed
-        else "below fitted uncertainty threshold"
+        else "not routed to quantum simulation: below fitted uncertainty threshold"
     )
     return {
         "routed": routed,
@@ -193,27 +175,3 @@ def route_single_transaction(prob: float, threshold: float) -> dict:
         "threshold": thresh,
         "reason": reason,
     }
-
-
-def predict_batch(probs, capacity: float = DEFAULT_CAPACITY) -> dict:
-    cap = validate_capacity(capacity)
-    u = compute_uncertainty(probs)
-    n = len(u)
-    routed_indices, actual_pct = route_batch(probs, capacity=cap)
-    routed_set = set(routed_indices)
-    cap_pct_label = f"{cap * 100:.0f}%" if (cap * 100).is_integer() else f"{cap * 100:.2f}%"
-    reasons = [
-        f"top {cap_pct_label} uncertainty in batch" if i in routed_set else f"outside top {cap_pct_label} uncertainty in batch"
-        for i in range(n)
-    ]
-    return {
-        "routed_indices": routed_indices,
-        "routed_mask": [i in routed_set for i in range(n)],
-        "uncertainties": u.tolist(),
-        "reasons": reasons,
-        "routed_count": len(routed_indices),
-        "total_count": n,
-        "actual_pct": actual_pct,
-        "capacity": cap,
-    }
->>>>>>> origin/main

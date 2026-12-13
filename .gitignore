@@ -1,8 +1,4 @@
-<<<<<<< HEAD
 __pycache__/
-=======
-﻿__pycache__/
 *.py[cod]
 .pytest_cache/
 data/creditcard.csv
->>>>>>> origin/main
