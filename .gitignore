@@ -13,3 +13,6 @@ data/
 .pytest_cache/
 data/creditcard.csv
 
+
+artifacts/models/*_epoch_*.pt
+artifacts/models/*_quick*

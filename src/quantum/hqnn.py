@@ -21,7 +21,8 @@ hardware.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +188,11 @@ def train_hqnn(
     lr: float = DEFAULT_LEARNING_RATE,
     seed: int = DEFAULT_SEED,
     verbose: bool = True,
+    X_val: torch.Tensor | np.ndarray | None = None,
+    y_val: torch.Tensor | np.ndarray | None = None,
+    early_stopping_patience: int | None = None,
+    epoch_checkpoint: Callable[[HybridQuantumNN, dict[str, Any]], None] | None = None,
+    output_label: str | None = None,
 ) -> tuple[HybridQuantumNN, dict[str, Any]]:
     """Train the 6-qubit HQNN on batched 6-feature inputs using weighted BCE loss.
 
@@ -199,8 +205,24 @@ def train_hqnn(
         raise ValueError(f"batch_size must be positive, got {batch_size}.")
     if lr <= 0:
         raise ValueError(f"lr must be positive, got {lr}.")
+    if (X_val is None) != (y_val is None):
+        raise ValueError("X_val and y_val must be provided together.")
+    if early_stopping_patience is not None:
+        if X_val is None:
+            raise ValueError("Early stopping requires validation data.")
+        if early_stopping_patience <= 0:
+            raise ValueError(
+                "early_stopping_patience must be positive, "
+                f"got {early_stopping_patience}."
+            )
 
     x_tensor, y_tensor = _prepare_training_tensors(X_train, y_train, num_qubits=NUM_QUBITS)
+    if X_val is not None and y_val is not None:
+        x_val_tensor, y_val_tensor = _prepare_training_tensors(
+            X_val, y_val, num_qubits=NUM_QUBITS
+        )
+    else:
+        x_val_tensor = y_val_tensor = None
     n_samples = int(y_tensor.shape[0])
     n_fraud = int((y_tensor == 1.0).sum().item())
     n_legit = n_samples - n_fraud
@@ -221,10 +243,25 @@ def train_hqnn(
 
     dataset = TensorDataset(x_tensor, y_tensor)
     loader = DataLoader(dataset, batch_size=min(batch_size, n_samples), shuffle=True)
+    val_loader = (
+        DataLoader(
+            TensorDataset(x_val_tensor, y_val_tensor),
+            batch_size=min(batch_size, int(y_val_tensor.shape[0])),
+            shuffle=False,
+        )
+        if x_val_tensor is not None and y_val_tensor is not None
+        else None
+    )
 
     loss_history: list[float] = []
+    val_loss_history: list[float] = []
+    best_val_loss = float("inf")
+    best_state: dict[str, torch.Tensor] | None = None
+    epochs_without_improvement = 0
+    epochs_used = 0
     model.train()
     for epoch in range(1, epochs + 1):
+        epoch_start = time.perf_counter()
         running_loss = 0.0
         seen_samples = 0
         for batch_x, batch_y in loader:
@@ -240,17 +277,74 @@ def train_hqnn(
 
         epoch_loss = running_loss / max(seen_samples, 1)
         loss_history.append(epoch_loss)
+        val_epoch_loss: float | None = None
+        should_stop = False
+        if val_loader is not None:
+            model.eval()
+            val_running_loss = 0.0
+            val_seen_samples = 0
+            with torch.no_grad():
+                for batch_x, batch_y in val_loader:
+                    val_scores = model(batch_x)
+                    val_batch_loss = loss_fn(val_scores, batch_y)
+                    batch_len = int(batch_x.shape[0])
+                    val_running_loss += float(val_batch_loss.item()) * batch_len
+                    val_seen_samples += batch_len
+            val_epoch_loss = val_running_loss / max(val_seen_samples, 1)
+            val_loss_history.append(val_epoch_loss)
+
+            if val_epoch_loss < best_val_loss:
+                best_val_loss = val_epoch_loss
+                best_state = {
+                    name: value.detach().clone()
+                    for name, value in model.state_dict().items()
+                }
+                epochs_without_improvement = 0
+            else:
+                epochs_without_improvement += 1
+                should_stop = (
+                    early_stopping_patience is not None
+                    and epochs_without_improvement >= early_stopping_patience
+                )
+
+        epochs_used = epoch
+        epoch_summary: dict[str, Any] = {
+            "epoch": epoch,
+            "train_loss": epoch_loss,
+            "validation_loss": val_epoch_loss,
+            "elapsed_seconds": time.perf_counter() - epoch_start,
+        }
+        if epoch_checkpoint is not None:
+            epoch_checkpoint(model, epoch_summary)
+        epoch_summary["elapsed_seconds"] = time.perf_counter() - epoch_start
+
         if verbose:
-            print(
-                f"[{entanglement}] Epoch {epoch}/{epochs} - "
-                f"weighted BCE loss: {epoch_loss:.6f}"
+            prefix = f"[{output_label}] " if output_label else ""
+            val_message = (
+                f" | validation loss: {val_epoch_loss:.6f}"
+                if val_epoch_loss is not None
+                else ""
             )
+            print(
+                f"{prefix}[{entanglement}] Epoch {epoch}/{epochs} - "
+                f"train loss: {epoch_loss:.6f}{val_message} | "
+                f"elapsed: {epoch_summary['elapsed_seconds']:.2f}s | "
+                f"estimated remaining: "
+                f"{max(0, (epochs - epoch) * epoch_summary['elapsed_seconds']):.2f}s"
+            )
+        model.train()
+        if should_stop:
+            break
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
 
     model.eval()
     summary: dict[str, Any] = {
         "entanglement": entanglement,
         "cnot_pairs": model.cnot_pairs,
-        "epochs": epochs,
+        "epochs": epochs_used,
+        "epochs_used": epochs_used,
         "batch_size": min(batch_size, n_samples),
         "learning_rate": lr,
         "pos_weight": pos_weight_val,
@@ -258,6 +352,7 @@ def train_hqnn(
         "n_fraud": n_fraud,
         "n_legit": n_legit,
         "loss_history": loss_history,
+        "validation_loss_history": val_loss_history,
         "final_loss": loss_history[-1],
         "trainable_parameter_count": sum(p.numel() for p in model.parameters() if p.requires_grad),
         "simulation_backend": model.device_name,
@@ -519,6 +614,7 @@ def save_hqnn_calibrator(
     entanglement: str,
     filepath: str | Path | None = None,
     artifacts_dir: str | Path = DEFAULT_ARTIFACTS_DIR,
+    metadata: dict[str, Any] | None = None,
 ) -> Path:
     """Save fitted Platt-scaling calibration parameters as JSON in ``artifacts/models/``."""
     if entanglement not in VALID_ENTANGLEMENT_CONFIGS:
@@ -534,6 +630,7 @@ def save_hqnn_calibrator(
     target_path.parent.mkdir(parents=True, exist_ok=True)
     payload = calibrator.to_dict()
     payload["entanglement"] = entanglement
+    payload["metadata"] = metadata or {}
     target_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return target_path
 

@@ -6,6 +6,11 @@ directories so no real dataset or external repository files are touched.
 
 from __future__ import annotations
 
+import hashlib
+import json
+from pathlib import Path
+
+import joblib
 import numpy as np
 import pandas as pd
 import pennylane as qml
@@ -13,6 +18,13 @@ import pytest
 import torch
 import xgboost as xgb
 
+from scripts import train as train_script
+from scripts.train import (
+    _load_quantum_graph_config,
+    _route_oof_rows,
+    _validation_metrics,
+)
+from src.routing.adaptive_router import route_batch
 from src.quantum.circuit import (
     NUM_LAYERS,
     NUM_QUBITS,
@@ -68,6 +80,193 @@ def _make_synthetic_xgb_df(n_samples: int = 80, seed: int = 123) -> tuple[pd.Dat
     df["Time"] = rng.uniform(0, 500, size=n_samples)
     df["Amount"] = rng.exponential(40.0, size=n_samples)
     return df, pd.Series(y, name="Class")
+
+
+def test_train_script_loads_features_and_pairs_from_cnot_artifact() -> None:
+    config_path = Path(__file__).resolve().parents[1] / "artifacts" / "models" / "cnot_pairs.json"
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+
+    features, pairs = _load_quantum_graph_config(config_path)
+
+    assert features == payload["features"]
+    assert pairs == [
+        (int(item["control"]), int(item["target"]))
+        for item in payload["pairs"]
+    ]
+
+
+def test_train_script_routes_oof_rows_with_adaptive_router() -> None:
+    probs = np.zeros(100, dtype=float)
+    probs[:3] = 0.5
+    oof = pd.DataFrame(
+        {
+            "row_index": np.arange(len(probs)),
+            "Class": np.arange(len(probs)) % 2,
+            "stage1_oof_prob": probs,
+        }
+    )
+    expected_positions, expected_pct = route_batch(probs, capacity=0.03)
+
+    routed, actual_pct = _route_oof_rows(oof, capacity=0.03)
+
+    assert routed["row_index"].tolist() == oof.iloc[expected_positions]["row_index"].tolist()
+    assert actual_pct == expected_pct
+
+
+def test_validation_metrics_use_thresholds_from_validation_predictions() -> None:
+    metrics = _validation_metrics(
+        np.array([0, 0, 1, 1]),
+        np.array([0.1, 0.2, 0.7, 0.9]),
+    )
+
+    assert metrics["pr_auc"] == pytest.approx(1.0)
+    assert metrics["recall_at_90_percent_precision"] == pytest.approx(1.0)
+    assert metrics["f1_at_best_validation_threshold"] == pytest.approx(1.0)
+    assert metrics["brier_score"] == pytest.approx(0.0375)
+
+
+def test_quantum_step_leaves_stage1_artifacts_byte_for_byte_unchanged(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    rng = np.random.default_rng(42)
+    n_rows = 200
+    feature_columns = ["Time"] + [f"V{i}" for i in range(1, 29)] + ["Amount"]
+    dataset = pd.DataFrame(
+        rng.normal(size=(n_rows, len(feature_columns))),
+        columns=feature_columns,
+    )
+    labels = np.zeros(n_rows, dtype=np.int64)
+    labels[:3] = 1
+    labels[10::10] = 1
+    dataset["Class"] = labels
+
+    train_idx = np.arange(190)
+    test_idx = np.arange(190, n_rows)
+    split_path = tmp_path / "split_indices.joblib"
+    joblib.dump({"train_idx": train_idx, "test_idx": test_idx}, split_path)
+
+    oof = pd.DataFrame(
+        {
+            "row_index": train_idx,
+            "Class": labels[train_idx],
+            "stage1_oof_prob": np.where(train_idx < 6, 0.5, 0.01),
+        }
+    )
+    oof_path = tmp_path / "oof_stage1.csv"
+    oof.to_csv(oof_path, index=False)
+
+    dataset_path = tmp_path / "creditcard.csv"
+    dataset.to_csv(dataset_path, index=False)
+    booster_path = tmp_path / "xgb_stage1.ubj"
+    dtrain = xgb.DMatrix(
+        dataset.loc[train_idx, feature_columns],
+        label=labels[train_idx],
+    )
+    booster = xgb.train(
+        {"objective": "binary:logistic", "max_depth": 2, "seed": 42},
+        dtrain,
+        num_boost_round=1,
+    )
+    booster.save_model(str(booster_path))
+
+    features = [f"V{i}" for i in range(1, 7)]
+    pairs = [
+        {
+            "control": index,
+            "target": index + 1,
+            "control_feature": features[index],
+            "target_feature": features[index + 1],
+            "correlation": 0.5,
+            "abs_correlation": 0.5,
+        }
+        for index in range(5)
+    ]
+    cnot_path = tmp_path / "cnot_pairs.json"
+    cnot_path.write_text(
+        json.dumps(
+            {
+                "features": features,
+                "qubit_mapping": {
+                    feature: {"qubit": index, "feature": feature}
+                    for index, feature in enumerate(features)
+                },
+                "pairs": pairs,
+                "method": "spearman",
+                "num_fraud_rows_used": int(labels[train_idx].sum()),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    protected_paths = [oof_path, booster_path, split_path, cnot_path]
+    hashes_before = {
+        path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in protected_paths
+    }
+
+    def fake_train_hqnn(**kwargs):
+        checkpoint = kwargs.get("epoch_checkpoint")
+        if checkpoint is not None:
+            checkpoint(
+                object(),
+                {
+                    "epoch": 1,
+                    "train_loss": 0.5,
+                    "validation_loss": 0.6,
+                },
+            )
+        return object(), {"epochs_used": 1}
+
+    monkeypatch.setattr(train_script, "train_hqnn", fake_train_hqnn)
+    monkeypatch.setattr(
+        train_script,
+        "fit_hqnn_calibrator",
+        lambda *_args, **_kwargs: object(),
+    )
+    monkeypatch.setattr(
+        train_script,
+        "hqnn_predict",
+        lambda *_args, **_kwargs: {
+            "is_probability": True,
+            "probability": [0.2, 0.8],
+        },
+    )
+    monkeypatch.setattr(
+        train_script,
+        "save_hqnn_weights",
+        lambda _model, filepath=None, **_kwargs: Path(filepath),
+    )
+    monkeypatch.setattr(
+        train_script,
+        "save_hqnn_calibrator",
+        lambda _calibrator, entanglement, filepath=None, **_kwargs: Path(filepath),
+    )
+
+    result = train_script._run_quantum_training(
+        "full",
+        dataset_path=dataset_path,
+        oof_path=oof_path,
+        booster_path=booster_path,
+        split_path=split_path,
+        cnot_path=cnot_path,
+        artifacts_dir=tmp_path / "models",
+    )
+
+    hashes_after = {
+        path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in protected_paths
+    }
+    assert hashes_after == hashes_before
+    assert len(result["routed_rows"]) == 6
+    assert result["features"] == features
+    assert [row["variant"] for row in result["validation_metrics"]] == [
+        "stage1_baseline",
+        "none",
+        "all_to_all",
+        "correlation",
+    ]
+    assert result["validation_report_path"].exists()
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +406,40 @@ def test_small_training_run_and_input_sensitive_predictions(tmp_path) -> None:
     assert info["entanglement"] == "correlation"
     pred_loaded = hqnn_predict(x_a, loaded_model)
     assert abs(pred_loaded["raw_score"] - pred_a["raw_score"]) < 1e-6
+
+
+def test_training_validation_metrics_and_epoch_checkpoint_callback() -> None:
+    x_train = torch.tensor(
+        [
+            [-1.0, 0.2, 0.4, -0.5, 0.1, 0.8],
+            [0.8, -0.3, -0.6, 0.7, -0.2, -0.9],
+            [-0.7, 0.4, 0.2, -0.3, 0.5, 0.6],
+            [0.9, -0.5, -0.4, 0.6, -0.1, -0.7],
+        ],
+        dtype=torch.float32,
+    )
+    y_train = torch.tensor([0, 1, 0, 1], dtype=torch.int64)
+    checkpoint_epochs = []
+
+    _, summary = train_hqnn(
+        X_train=x_train,
+        y_train=y_train,
+        X_val=x_train,
+        y_val=y_train,
+        entanglement="none",
+        epochs=2,
+        batch_size=4,
+        seed=42,
+        verbose=False,
+        early_stopping_patience=2,
+        epoch_checkpoint=lambda _model, metrics: checkpoint_epochs.append(metrics),
+    )
+
+    assert summary["epochs_used"] == 2
+    assert len(summary["validation_loss_history"]) == 2
+    assert [metrics["epoch"] for metrics in checkpoint_epochs] == [1, 2]
+    assert all(metrics["validation_loss"] is not None for metrics in checkpoint_epochs)
+    assert all(metrics["elapsed_seconds"] > 0 for metrics in checkpoint_epochs)
 
 
 # ---------------------------------------------------------------------------
