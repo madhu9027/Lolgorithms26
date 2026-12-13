@@ -1,4 +1,7 @@
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> f82a5ee2b39636102ffdd9e6837d886e29d09f41
 import json
 from pathlib import Path
 import streamlit as st
@@ -537,6 +540,7 @@ with st.sidebar:
 
 pg = st.navigation(_build_navigation_pages())
 pg.run()
+<<<<<<< HEAD
 =======
 ﻿import numpy as np
 import pandas as pd
@@ -654,3 +658,5 @@ with tab_oof:
     )
     st.dataframe(fold_summary, use_container_width=True, hide_index=True)
 >>>>>>> origin/main
+=======
+>>>>>>> f82a5ee2b39636102ffdd9e6837d886e29d09f41

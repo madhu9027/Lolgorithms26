@@ -1,4 +1,5 @@
 <<<<<<< HEAD
+<<<<<<< HEAD
 ﻿import streamlit as st
 from src.ui_helpers import load_report, stub_banner
 
@@ -25,12 +26,12 @@ st.write(
     "Quantum Core -> Evaluate"
 )
 =======
+=======
+>>>>>>> f82a5ee2b39636102ffdd9e6837d886e29d09f41
 from pathlib import Path
 import joblib
 import streamlit as st
-
-st.set_page_config(page_title="Stage-1 Overview", layout="wide")
-st.title("Stage-1 Fraud Detection - Overview")
+st.title("Paradox — Stage-1 Overview")
 
 oof_path = Path("artifacts/oof_stage1.joblib")
 if oof_path.exists():
@@ -39,4 +40,7 @@ if oof_path.exists():
     st.dataframe(oof_df.head(20), use_container_width=True)
 else:
     st.info("Run python scripts/train.py --mode quick to generate OOF artifacts.")
+<<<<<<< HEAD
 >>>>>>> origin/main
+=======
+>>>>>>> f82a5ee2b39636102ffdd9e6837d886e29d09f41
