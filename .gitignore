@@ -1,5 +1,12 @@
+<<<<<<< HEAD
 ﻿data/*.csv
 artifacts/models/
 __pycache__/
 .venv/
 venv/
+=======
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/creditcard.csv
+>>>>>>> origin/main
