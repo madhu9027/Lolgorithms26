@@ -1,4 +1,4 @@
-﻿import unittest
+import unittest
 from pathlib import Path
 import pandas as pd
 from src.data.loader import load_dataset

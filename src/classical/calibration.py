@@ -1,4 +1,4 @@
-﻿import numpy as np
+import numpy as np
 
 
 def compute_brier_score(y_true, probs) -> float:
