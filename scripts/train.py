@@ -123,17 +123,21 @@ def _load_quantum_graph_config(
 
 def _route_oof_rows(
     oof_df: pd.DataFrame,
-    capacity: float = DEFAULT_CAPACITY,
+    capacity: float | None = None,
 ) -> tuple[pd.DataFrame, float]:
     """Select routed OOF rows through the shared adaptive-router implementation."""
     required = {"stage1_oof_prob", "Class"}
     missing = required.difference(oof_df.columns)
     if missing:
         raise ValueError(f"OOF frame is missing required columns: {sorted(missing)}")
-    routed_positions, routed_pct = route_batch(
-        oof_df["stage1_oof_prob"].to_numpy(),
-        capacity=capacity,
+    from src.config import ROUTING_CAPACITY
+
+    selected_capacity = ROUTING_CAPACITY if capacity is None else capacity
+    routed_mask = route_batch(
+        oof_df["stage1_oof_prob"].to_numpy(), capacity=selected_capacity
     )
+    routed_positions = np.flatnonzero(routed_mask)
+    routed_pct = (100.0 * len(routed_positions) / len(oof_df)) if len(oof_df) else 0.0
     return oof_df.iloc[routed_positions].copy(), routed_pct
 
 

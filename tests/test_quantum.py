@@ -24,6 +24,7 @@ from scripts.train import (
     _route_oof_rows,
     _validation_metrics,
 )
+from src.config import ROUTING_CAPACITY
 from src.routing.adaptive_router import route_batch
 from src.quantum.circuit import (
     NUM_LAYERS,
@@ -105,9 +106,11 @@ def test_train_script_routes_oof_rows_with_adaptive_router() -> None:
             "stage1_oof_prob": probs,
         }
     )
-    expected_positions, expected_pct = route_batch(probs, capacity=0.03)
+    expected_mask = route_batch(probs, capacity=ROUTING_CAPACITY)
+    expected_positions = np.flatnonzero(expected_mask)
+    expected_pct = 100.0 * np.mean(expected_mask)
 
-    routed, actual_pct = _route_oof_rows(oof, capacity=0.03)
+    routed, actual_pct = _route_oof_rows(oof)
 
     assert routed["row_index"].tolist() == oof.iloc[expected_positions]["row_index"].tolist()
     assert actual_pct == expected_pct
@@ -258,7 +261,12 @@ def test_quantum_step_leaves_stage1_artifacts_byte_for_byte_unchanged(
         for path in protected_paths
     }
     assert hashes_after == hashes_before
-    assert len(result["routed_rows"]) == 6
+    expected_route_mask = route_batch(
+        oof["stage1_oof_prob"].to_numpy(), capacity=ROUTING_CAPACITY
+    )
+    expected_routed = oof.iloc[np.flatnonzero(expected_route_mask)]
+    assert result["routed_rows"]["row_index"].tolist() == expected_routed["row_index"].tolist()
+    assert len(result["routed_rows"]) == int(np.sum(expected_route_mask))
     assert result["features"] == features
     assert [row["variant"] for row in result["validation_metrics"]] == [
         "stage1_baseline",
