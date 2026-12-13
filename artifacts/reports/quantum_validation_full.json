@@ -1,0 +1,58 @@
+{
+  "mode": "full",
+  "seed": 42,
+  "routing_capacity": 0.03,
+  "routed_rows": 6836,
+  "routed_fraud": 311,
+  "validation_rows": 2051,
+  "validation_fraud": 93,
+  "validation_legitimate": 1958,
+  "evaluation_rows": "routed_validation_only",
+  "final_test_used": false,
+  "metrics": [
+    {
+      "variant": "stage1_baseline",
+      "probability_source": "stage1_oof_prob",
+      "pr_auc": 0.8255218299327941,
+      "recall_at_90_percent_precision": 0.6989247311827957,
+      "precision_at_threshold_for_90pct_precision": 0.9027777777777778,
+      "threshold_for_90pct_precision": 0.75564360533991,
+      "f1_at_best_validation_threshold": 0.8342857142857142,
+      "best_validation_threshold": 0.5,
+      "brier_score": 0.013421017670061645
+    },
+    {
+      "variant": "none",
+      "probability_source": "saved validation-fitted Platt calibration",
+      "pr_auc": 0.7748273615180689,
+      "recall_at_90_percent_precision": 0.3010752688172043,
+      "precision_at_threshold_for_90pct_precision": 0.9032258064516129,
+      "threshold_for_90pct_precision": 0.9099600224922342,
+      "f1_at_best_validation_threshold": 0.7777777777777778,
+      "best_validation_threshold": 0.2699884957874994,
+      "brier_score": 0.01655655952170218
+    },
+    {
+      "variant": "all_to_all",
+      "probability_source": "saved validation-fitted Platt calibration",
+      "pr_auc": 0.7939918069712669,
+      "recall_at_90_percent_precision": 0.5268817204301075,
+      "precision_at_threshold_for_90pct_precision": 0.9245283018867925,
+      "threshold_for_90pct_precision": 0.6676583524685299,
+      "f1_at_best_validation_threshold": 0.7783783783783783,
+      "best_validation_threshold": 0.36216187239220904,
+      "brier_score": 0.01689741568470182
+    },
+    {
+      "variant": "correlation",
+      "probability_source": "saved validation-fitted Platt calibration",
+      "pr_auc": 0.745241784056434,
+      "recall_at_90_percent_precision": 0.4838709677419355,
+      "precision_at_threshold_for_90pct_precision": 0.9,
+      "threshold_for_90pct_precision": 0.7456161975255485,
+      "f1_at_best_validation_threshold": 0.7282051282051282,
+      "best_validation_threshold": 0.14414109598361532,
+      "brier_score": 0.01932897867662271
+    }
+  ]
+}

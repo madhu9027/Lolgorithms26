@@ -1,4 +1,10 @@
-﻿__pycache__/
+.venv/
+__pycache__/
+*.pyc
 *.py[cod]
+.env
+.ipynb_checkpoints/
 .pytest_cache/
-data/creditcard.csv
+data/
+artifacts/models/*_epoch_*.pt
+artifacts/models/*_quick*

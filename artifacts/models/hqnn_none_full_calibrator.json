@@ -1,0 +1,18 @@
+{
+  "method": "platt_scaling",
+  "fitted_on_validation_only": true,
+  "is_fitted": true,
+  "coef": 1.096941160347103,
+  "intercept": -2.8527906090280437,
+  "n_val_samples": 2051,
+  "n_val_fraud": 93,
+  "n_val_legit": 1958,
+  "entanglement": "none",
+  "metadata": {
+    "mode": "full",
+    "mode_label": "full",
+    "epochs_used": 3,
+    "seed": 42,
+    "validation_rows": 2051
+  }
+}
